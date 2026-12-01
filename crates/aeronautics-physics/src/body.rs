@@ -44,6 +44,12 @@ pub struct RigidContraption {
     /// Indices of outer/partial-shape blocks used for terrain & vessel contact tests.
     #[serde(skip)]
     pub surface_indices: Vec<usize>,
+    /// Merged convex box colliders `(offset_from_com, half_extents)` cached across ticks.
+    #[serde(skip)]
+    pub cached_colliders: Vec<(Vec3, Vec3)>,
+    /// Fingerprint of `(local, shape)` used to detect caller shape mutations without rebuilding colliders.
+    #[serde(skip)]
+    pub(crate) cached_collider_hash: u64,
     /// Integrated propeller blade phase in radians `[0, TAU)`.
     #[serde(skip)]
     pub propeller_angle: f32,
@@ -82,6 +88,137 @@ fn compute_surface_indices(blocks: &[BlockCell]) -> Vec<usize> {
         .collect()
 }
 
+pub(crate) fn greedy_merge_full_blocks(coords: &[Pos]) -> Vec<[i32; 6]> {
+    let mut sorted = coords.to_vec();
+    sorted.sort_unstable();
+    let mut remaining: HashSet<Pos> = sorted.iter().copied().collect();
+    let mut boxes = Vec::new();
+    for start in sorted {
+        if !remaining.contains(&start) {
+            continue;
+        }
+        let [x0, y0, z0] = start;
+        let mut x1 = x0 + 1;
+        while remaining.contains(&[x1, y0, z0]) {
+            x1 += 1;
+        }
+        let mut z1 = z0 + 1;
+        'z_loop: loop {
+            for x in x0..x1 {
+                if !remaining.contains(&[x, y0, z1]) {
+                    break 'z_loop;
+                }
+            }
+            z1 += 1;
+        }
+        let mut y1 = y0 + 1;
+        'y_loop: loop {
+            for x in x0..x1 {
+                for z in z0..z1 {
+                    if !remaining.contains(&[x, y1, z]) {
+                        break 'y_loop;
+                    }
+                }
+            }
+            y1 += 1;
+        }
+        for x in x0..x1 {
+            for y in y0..y1 {
+                for z in z0..z1 {
+                    remaining.remove(&[x, y, z]);
+                }
+            }
+        }
+        boxes.push([x0, y0, z0, x1, y1, z1]);
+    }
+    boxes
+}
+
+pub(crate) fn compute_cached_colliders(blocks: &[BlockCell], com: Vec3) -> Vec<(Vec3, Vec3)> {
+    let mut full_coords = Vec::new();
+    let mut out = Vec::new();
+
+    for cell in blocks {
+        match &cell.shape {
+            None => full_coords.push(cell.local),
+            Some(boxes) => {
+                for b in boxes {
+                    let hx = f64::from(b[3] - b[0]) * 0.5;
+                    let hy = f64::from(b[4] - b[1]) * 0.5;
+                    let hz = f64::from(b[5] - b[2]) * 0.5;
+                    if !hx.is_finite()
+                        || !hy.is_finite()
+                        || !hz.is_finite()
+                        || hx <= 1e-6
+                        || hy <= 1e-6
+                        || hz <= 1e-6
+                    {
+                        continue;
+                    }
+                    let cx = f64::from(cell.local[0]) + f64::from(b[0] + b[3]) * 0.5 - com[0];
+                    let cy = f64::from(cell.local[1]) + f64::from(b[1] + b[4]) * 0.5 - com[1];
+                    let cz = f64::from(cell.local[2]) + f64::from(b[2] + b[5]) * 0.5 - com[2];
+                    if cx.is_finite() && cy.is_finite() && cz.is_finite() {
+                        out.push(([cx, cy, cz], [hx, hy, hz]));
+                    }
+                }
+            }
+        }
+    }
+
+    for [x0, y0, z0, x1, y1, z1] in greedy_merge_full_blocks(&full_coords) {
+        let hx = f64::from(x1 - x0) * 0.5;
+        let hy = f64::from(y1 - y0) * 0.5;
+        let hz = f64::from(z1 - z0) * 0.5;
+        let cx = f64::from(x0 + x1) * 0.5 - com[0];
+        let cy = f64::from(y0 + y1) * 0.5 - com[1];
+        let cz = f64::from(z0 + z1) * 0.5 - com[2];
+        out.push(([cx, cy, cz], [hx, hy, hz]));
+    }
+
+    // Never let a vessel made purely of empty-shape decor blocks fall through the world.
+    if out.is_empty()
+        && let Some(first) = blocks.first()
+    {
+        out.push((
+            [
+                f64::from(first.local[0]) + 0.5 - com[0],
+                f64::from(first.local[1]) + 0.25 - com[1],
+                f64::from(first.local[2]) + 0.5 - com[2],
+            ],
+            [0.3, 0.25, 0.3],
+        ));
+    }
+
+    out
+}
+
+pub(crate) fn compute_collider_hash(blocks: &[BlockCell]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325_u64;
+    let mix = |h: &mut u64, v: u64| {
+        *h ^= v;
+        *h = h.wrapping_mul(0x0000_0100_0000_01B3);
+    };
+    mix(&mut h, blocks.len() as u64);
+    for b in blocks {
+        mix(&mut h, b.local[0] as u64);
+        mix(&mut h, b.local[1] as u64);
+        mix(&mut h, b.local[2] as u64);
+        match &b.shape {
+            None => mix(&mut h, u64::MAX),
+            Some(boxes) => {
+                mix(&mut h, boxes.len() as u64);
+                for bx in boxes {
+                    for &c in bx {
+                        mix(&mut h, u64::from(c.to_bits()));
+                    }
+                }
+            }
+        }
+    }
+    h
+}
+
 impl RigidContraption {
     /// Constructs a rigid body at `position` from a non-empty list of local blocks.
     pub fn from_blocks(id: u64, position: Vec3, blocks: Vec<BlockCell>) -> Self {
@@ -89,6 +226,8 @@ impl RigidContraption {
         let balloons = buoyancy::detect_balloons(&blocks);
         let max_heat = blocks.iter().map(|b| b.heat).max().unwrap_or(0);
         let surface_indices = compute_surface_indices(&blocks);
+        let cached_colliders = compute_cached_colliders(&blocks, mass.center_of_mass);
+        let cached_collider_hash = compute_collider_hash(&blocks);
         Self {
             id,
             position,
@@ -103,23 +242,36 @@ impl RigidContraption {
             balloons,
             grounded: false,
             surface_indices,
+            cached_colliders,
+            cached_collider_hash,
             propeller_angle: 0.0,
             wheel_visuals: Vec::new(),
         }
     }
 
-    /// Populates skipped runtime caches (e.g. surface collision indices) after deserializing.
+    /// Populates skipped or stale runtime caches (surface indices and merged colliders).
     pub fn ensure_caches(&mut self) {
-        if self.surface_indices.is_empty() && !self.blocks.is_empty() {
+        if self.blocks.is_empty() {
+            return;
+        }
+        if self.surface_indices.is_empty() {
             self.surface_indices = compute_surface_indices(&self.blocks);
+        }
+        let hash = compute_collider_hash(&self.blocks);
+        if self.cached_colliders.is_empty() || self.cached_collider_hash != hash {
+            self.cached_colliders =
+                compute_cached_colliders(&self.blocks, self.mass.center_of_mass);
+            self.cached_collider_hash = hash;
         }
     }
 
-    /// Recomputes mass properties and hot-air cavities after blocks change.
+    /// Recomputes mass properties, hot-air cavities, and colliders after blocks change.
     pub fn refresh_structure(&mut self) {
         self.mass = mass::compute_mass_properties(&self.blocks);
         self.balloons = buoyancy::detect_balloons(&self.blocks);
         self.surface_indices = compute_surface_indices(&self.blocks);
+        self.cached_colliders = compute_cached_colliders(&self.blocks, self.mass.center_of_mass);
+        self.cached_collider_hash = compute_collider_hash(&self.blocks);
     }
 
     /// Transforms a point in contraption-local coordinates into world coordinates.

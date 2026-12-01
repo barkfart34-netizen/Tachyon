@@ -10,12 +10,31 @@ static FLAME: OnceLock<ParticleKey> = OnceLock::new();
 static SOUL_FLAME: OnceLock<ParticleKey> = OnceLock::new();
 static SMOKE: OnceLock<ParticleKey> = OnceLock::new();
 static CLOUD: OnceLock<ParticleKey> = OnceLock::new();
+static END_ROD: OnceLock<ParticleKey> = OnceLock::new();
 
 pub(crate) fn register(r: &mut dyn Registrar) {
     let _ = FLAME.set(r.particle_key("minecraft:flame"));
     let _ = SOUL_FLAME.set(r.particle_key("minecraft:soul_fire_flame"));
     let _ = SMOKE.set(r.particle_key("minecraft:smoke"));
     let _ = CLOUD.set(r.particle_key("minecraft:cloud"));
+    let _ = END_ROD.set(r.particle_key("minecraft:end_rod"));
+}
+
+/// Emits subtle physics-beam motes around a vessel held by `creative_physics_staff`.
+pub(crate) fn tick_grab_fx(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    body: &RigidContraption,
+    tick: u64,
+) {
+    if (tick + body.id) % 3 != 0 {
+        return;
+    }
+    if let Some(&key) = END_ROD.get().or_else(|| CLOUD.get()) {
+        let cm = body.local_to_world(body.mass.center_of_mass);
+        let opts = ParticleOptions::simple(key);
+        level.send_particles(host, &opts, None, cm, [0.35, 0.35, 0.35], 0.01, 1);
+    }
 }
 
 /// Emits throttled flames, propeller wash, wheel dust, and ambient burner crackles.

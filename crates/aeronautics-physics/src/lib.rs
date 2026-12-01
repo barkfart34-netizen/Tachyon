@@ -27,7 +27,9 @@ pub use math::{
     quat_integrate_omega, quat_mul, quat_normalize, quat_rotate, quat_rotate_inv, quat_slerp,
     quat_to_yaw_pitch_roll,
 };
-pub use rapier_world::{RapierScene, step_vessels};
+pub use rapier_world::{
+    GrabTarget, RapierScene, VesselDrive, step_vessels, step_vessels_with_drives,
+};
 pub use sensors::{
     altitude_sensor_signal, burner_state_for_heat, burner_variant_for_heat,
     velocity_sensor_signal,

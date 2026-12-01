@@ -8,6 +8,7 @@ use aeronautics_physics::{
 pub const PAYLOAD_ID: &str = "tachyon_aeronautics:net";
 const STATE_RECORD: u32 = 1 << 31;
 const EXTRA_VESSEL_ANIM: u32 = u32::MAX;
+const EXTRA_VESSEL_GRAB: u32 = u32::MAX - 1;
 
 pub const ACTION_CONTROL: u8 = 0;
 pub const ACTION_DISASSEMBLE: u8 = 1;
@@ -16,6 +17,7 @@ pub const ACTION_BURNER_UP: u8 = 3;
 pub const ACTION_BURNER_DOWN: u8 = 4;
 pub const ACTION_GLUE_VIEW: u8 = 5;
 pub const ACTION_INTERACT_VESSEL: u8 = 6;
+pub const ACTION_STAFF_THROW: u8 = 7;
 
 /// Compact block descriptor sent in vessel snapshots for 6-DOF client rendering & solid deck collision.
 #[derive(Clone, Debug, PartialEq)]
@@ -53,17 +55,36 @@ pub struct VesselSnapshot {
     pub burner_heat: u8,
     pub pilot_uuid: Option<u128>,
     pub pilot_seat: Option<Pos>,
+    pub grabbed_by: Option<u128>,
     pub propeller_angle: f32,
     pub wheel_visuals: Vec<WheelVisualState>,
     pub telemetry: StepTelemetry,
     pub blocks: Vec<RenderBlock>,
 }
 
+/// Compact per-tick server -> client delta update (omits static block list).
+#[derive(Clone, Debug, PartialEq)]
+pub struct VesselPoseUpdate {
+    pub id: u64,
+    pub position: Vec3,
+    pub velocity: Vec3,
+    pub orientation: Quat,
+    pub angular_velocity: Vec3,
+    pub engine_rpm: f32,
+    pub burner_heat: u8,
+    pub propeller_angle: f32,
+    pub grabbed_by: Option<u128>,
+    pub wheel_visuals: Vec<WheelVisualState>,
+    pub telemetry: StepTelemetry,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum ServerMsg {
     Snapshot(VesselSnapshot),
+    PoseUpdate(VesselPoseUpdate),
     Remove(u64),
     SetLocalPilot(u64),
+    SetLocalGrab(u64),
     Glue(crate::glue::GlueView),
 }
 
@@ -242,6 +263,7 @@ pub fn snapshot_from(
         burner_heat: vessel.burner_heat,
         pilot_uuid,
         pilot_seat: None,
+        grabbed_by: None,
         propeller_angle: vessel.propeller_angle,
         wheel_visuals: vessel.wheel_visuals.clone(),
         telemetry,
@@ -299,6 +321,33 @@ fn push_vec3(out: &mut Vec<u8>, v: Vec3) {
     push_f64(out, v[2]);
 }
 
+fn push_telemetry(out: &mut Vec<u8>, t: &StepTelemetry) {
+    push_f64(out, t.altitude);
+    push_f64(out, t.speed_mps);
+    push_f64(out, t.vertical_speed);
+    push_f64(out, t.lift_ratio);
+    out.extend_from_slice(&t.throttle.to_le_bytes());
+    push_f64(out, t.yaw_deg);
+    push_f64(out, t.pitch_deg);
+    push_f64(out, t.roll_deg);
+    out.push(u8::from(t.grounded));
+}
+
+fn push_wheels(out: &mut Vec<u8>, wheels: &[WheelVisualState]) {
+    let wheel_count = wheels.len().min(512) as u32;
+    out.extend_from_slice(&wheel_count.to_le_bytes());
+    for w in wheels.iter().take(wheel_count as usize) {
+        for c in w.local {
+            out.extend_from_slice(&c.to_le_bytes());
+        }
+        out.extend_from_slice(&w.compression.to_le_bytes());
+        out.extend_from_slice(&w.rest_length.to_le_bytes());
+        out.extend_from_slice(&w.steer_rad.to_le_bytes());
+        out.extend_from_slice(&w.spin_rad.to_le_bytes());
+        out.push(u8::from(w.grounded));
+    }
+}
+
 struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {
@@ -329,7 +378,68 @@ impl<'a> Reader<'a> {
         Some(f64::from_le_bytes(self.take(8)?.try_into().ok()?))
     }
     fn vec3(&mut self) -> Option<Vec3> {
-        Some([self.f64()?, self.f64()?, self.f64()?])
+        let v = [self.f64()?, self.f64()?, self.f64()?];
+        v.iter().all(|x| x.is_finite()).then_some(v)
+    }
+    fn quat(&mut self) -> Option<Quat> {
+        let q = [self.f64()?, self.f64()?, self.f64()?, self.f64()?];
+        q.iter().all(|x| x.is_finite()).then_some(q)
+    }
+    fn telemetry(&mut self) -> Option<StepTelemetry> {
+        let altitude = self.f64()?;
+        let speed_mps = self.f64()?;
+        let vertical_speed = self.f64()?;
+        let lift_ratio = self.f64()?;
+        let throttle = self.f32()?;
+        let yaw_deg = self.f64()?;
+        let pitch_deg = self.f64()?;
+        let roll_deg = self.f64()?;
+        let grounded = self.u8()? != 0;
+        if ![altitude, speed_mps, vertical_speed, lift_ratio, yaw_deg, pitch_deg, roll_deg]
+            .iter()
+            .all(|v| v.is_finite())
+            || !throttle.is_finite()
+        {
+            return None;
+        }
+        Some(StepTelemetry {
+            altitude,
+            speed_mps,
+            vertical_speed,
+            lift_ratio,
+            throttle,
+            yaw_deg,
+            pitch_deg,
+            roll_deg,
+            grounded,
+        })
+    }
+    fn wheels(&mut self) -> Option<Vec<WheelVisualState>> {
+        let wheel_count = (self.u32()? as usize).min(512);
+        let mut out = Vec::with_capacity(wheel_count);
+        for _ in 0..wheel_count {
+            let local = [self.i32()?, self.i32()?, self.i32()?];
+            let compression = self.f32()?;
+            let rest_length = self.f32()?;
+            let steer_rad = self.f32()?;
+            let spin_rad = self.f32()?;
+            let grounded = self.u8()? != 0;
+            if ![compression, rest_length, steer_rad, spin_rad]
+                .iter()
+                .all(|v| v.is_finite())
+            {
+                return None;
+            }
+            out.push(WheelVisualState {
+                local,
+                compression,
+                rest_length,
+                steer_rad,
+                spin_rad,
+                grounded,
+            });
+        }
+        Some(out)
     }
 }
 
@@ -348,6 +458,32 @@ impl ServerMsg {
             ServerMsg::SetLocalPilot(id) => {
                 out.push(2);
                 out.extend_from_slice(&id.to_le_bytes());
+            }
+            ServerMsg::SetLocalGrab(id) => {
+                out.push(5);
+                out.extend_from_slice(&id.to_le_bytes());
+            }
+            ServerMsg::PoseUpdate(p) => {
+                out.push(4);
+                out.extend_from_slice(&p.id.to_le_bytes());
+                push_vec3(&mut out, p.position);
+                push_vec3(&mut out, p.velocity);
+                for q in p.orientation {
+                    push_f64(&mut out, q);
+                }
+                push_vec3(&mut out, p.angular_velocity);
+                out.extend_from_slice(&p.engine_rpm.to_le_bytes());
+                out.push(p.burner_heat);
+                out.extend_from_slice(&p.propeller_angle.to_le_bytes());
+                match p.grabbed_by {
+                    Some(u) => {
+                        out.push(1);
+                        out.extend_from_slice(&u.to_le_bytes());
+                    }
+                    None => out.push(0),
+                }
+                push_telemetry(&mut out, &p.telemetry);
+                push_wheels(&mut out, &p.wheel_visuals);
             }
             ServerMsg::Snapshot(s) => {
                 out.push(1);
@@ -372,15 +508,7 @@ impl ServerMsg {
                     }
                     None => out.push(0),
                 }
-                push_f64(&mut out, s.telemetry.altitude);
-                push_f64(&mut out, s.telemetry.speed_mps);
-                push_f64(&mut out, s.telemetry.vertical_speed);
-                push_f64(&mut out, s.telemetry.lift_ratio);
-                out.extend_from_slice(&s.telemetry.throttle.to_le_bytes());
-                push_f64(&mut out, s.telemetry.yaw_deg);
-                push_f64(&mut out, s.telemetry.pitch_deg);
-                push_f64(&mut out, s.telemetry.roll_deg);
-                out.push(u8::from(s.telemetry.grounded));
+                push_telemetry(&mut out, &s.telemetry);
 
                 let count = s.blocks.len().min(4096) as u32;
                 out.extend_from_slice(&count.to_le_bytes());
@@ -422,17 +550,10 @@ impl ServerMsg {
                     }
                     None => out.push(0),
                 }
-                let wheel_count = s.wheel_visuals.len().min(512) as u32;
-                out.extend_from_slice(&wheel_count.to_le_bytes());
-                for w in s.wheel_visuals.iter().take(wheel_count as usize) {
-                    for c in w.local {
-                        out.extend_from_slice(&c.to_le_bytes());
-                    }
-                    out.extend_from_slice(&w.compression.to_le_bytes());
-                    out.extend_from_slice(&w.rest_length.to_le_bytes());
-                    out.extend_from_slice(&w.steer_rad.to_le_bytes());
-                    out.extend_from_slice(&w.spin_rad.to_le_bytes());
-                    out.push(u8::from(w.grounded));
+                push_wheels(&mut out, &s.wheel_visuals);
+                if let Some(grabber) = s.grabbed_by {
+                    out.extend_from_slice(&EXTRA_VESSEL_GRAB.to_le_bytes());
+                    out.extend_from_slice(&grabber.to_le_bytes());
                 }
             }
         }
@@ -445,29 +566,53 @@ impl ServerMsg {
             3 if r.0.len() <= 16384 => Some(ServerMsg::Glue(serde_json::from_slice(r.0).ok()?)),
             0 => Some(ServerMsg::Remove(r.u64()?)),
             2 => Some(ServerMsg::SetLocalPilot(r.u64()?)),
+            5 => Some(ServerMsg::SetLocalGrab(r.u64()?)),
+            4 => {
+                let id = r.u64()?;
+                let position = r.vec3()?;
+                let velocity = r.vec3()?;
+                let orientation = r.quat()?;
+                let angular_velocity = r.vec3()?;
+                let engine_rpm = r.f32()?;
+                if !engine_rpm.is_finite() {
+                    return None;
+                }
+                let burner_heat = r.u8()?;
+                let propeller_angle = r.f32()?;
+                if !propeller_angle.is_finite() {
+                    return None;
+                }
+                let grabbed_by = if r.u8()? != 0 { Some(r.u128()?) } else { None };
+                let telemetry = r.telemetry()?;
+                let wheel_visuals = r.wheels()?;
+                Some(ServerMsg::PoseUpdate(VesselPoseUpdate {
+                    id,
+                    position,
+                    velocity,
+                    orientation,
+                    angular_velocity,
+                    engine_rpm,
+                    burner_heat,
+                    propeller_angle,
+                    grabbed_by,
+                    wheel_visuals,
+                    telemetry,
+                }))
+            }
             1 => {
                 let id = r.u64()?;
                 let dim_len = usize::from(r.u8()?);
                 let dimension = std::str::from_utf8(r.take(dim_len)?).ok()?.to_owned();
                 let position = r.vec3()?;
                 let velocity = r.vec3()?;
-                let orientation = [r.f64()?, r.f64()?, r.f64()?, r.f64()?];
+                let orientation = r.quat()?;
                 let angular_velocity = r.vec3()?;
                 let center_of_mass = r.vec3()?;
                 let engine_rpm = r.f32()?;
+                if !engine_rpm.is_finite() { return None; }
                 let burner_heat = r.u8()?;
                 let pilot_uuid = if r.u8()? != 0 { Some(r.u128()?) } else { None };
-                let telemetry = StepTelemetry {
-                    altitude: r.f64()?,
-                    speed_mps: r.f64()?,
-                    vertical_speed: r.f64()?,
-                    lift_ratio: r.f64()?,
-                    throttle: r.f32()?,
-                    yaw_deg: r.f64()?,
-                    pitch_deg: r.f64()?,
-                    roll_deg: r.f64()?,
-                    grounded: r.u8()? != 0,
-                };
+                let telemetry = r.telemetry()?;
                 let count = r.u32()? as usize;
                 if count > 4096 { return None; }
                 let mut blocks = Vec::with_capacity(count);
@@ -492,6 +637,7 @@ impl ServerMsg {
                 }
                 let mut propeller_angle = 0.0_f32;
                 let mut pilot_seat = None;
+                let mut grabbed_by = None;
                 let mut wheel_visuals = Vec::new();
                 while !r.0.is_empty() {
                     let record = r.u32()?;
@@ -503,30 +649,11 @@ impl ServerMsg {
                         } else {
                             None
                         };
-                        let wheel_count = (r.u32()? as usize).min(512);
-                        wheel_visuals.reserve(wheel_count);
-                        for _ in 0..wheel_count {
-                            let local = [r.i32()?, r.i32()?, r.i32()?];
-                            let compression = r.f32()?;
-                            let rest_length = r.f32()?;
-                            let steer_rad = r.f32()?;
-                            let spin_rad = r.f32()?;
-                            let grounded = r.u8()? != 0;
-                            if ![compression, rest_length, steer_rad, spin_rad]
-                                .iter()
-                                .all(|v| v.is_finite())
-                            {
-                                return None;
-                            }
-                            wheel_visuals.push(WheelVisualState {
-                                local,
-                                compression,
-                                rest_length,
-                                steer_rad,
-                                spin_rad,
-                                grounded,
-                            });
-                        }
+                        wheel_visuals = r.wheels()?;
+                        continue;
+                    }
+                    if record == EXTRA_VESSEL_GRAB {
+                        grabbed_by = Some(r.u128()?);
                         continue;
                     }
                     let block = blocks.get_mut((record & !STATE_RECORD) as usize)?;
@@ -557,6 +684,7 @@ impl ServerMsg {
                     burner_heat,
                     pilot_uuid,
                     pilot_seat,
+                    grabbed_by,
                     propeller_angle,
                     wheel_visuals,
                     telemetry,
@@ -604,6 +732,7 @@ mod tests {
             burner_heat: 10,
             pilot_uuid: Some(0x1234_5678_9ABC_DEF0_1111_2222_3333_4444),
             pilot_seat: Some([0, 1, 0]),
+            grabbed_by: Some(0xAAAA_BBBB_CCCC_DDDD_1111_2222_3333_4444),
             propeller_angle: 1.75,
             wheel_visuals: vec![WheelVisualState {
                 local: [1, 0, -2],
@@ -638,5 +767,40 @@ mod tests {
         let decoded = ServerMsg::decode(&ServerMsg::Snapshot(snap.clone()).encode())
             .expect("decode ServerMsg");
         assert_eq!(ServerMsg::Snapshot(snap), decoded);
+    }
+
+    #[test]
+    fn server_pose_update_and_local_grab_roundtrip() {
+        let upd = VesselPoseUpdate {
+            id: 9,
+            position: [1.5, 65.25, -3.5],
+            velocity: [0.0, 1.2, -0.5],
+            orientation: [1.0, 0.0, 0.0, 0.0],
+            angular_velocity: [0.0, 0.05, 0.0],
+            engine_rpm: 48.0,
+            burner_heat: 5,
+            propeller_angle: 2.25,
+            grabbed_by: Some(0x5555_6666_7777_8888_9999_0000_1111_2222),
+            wheel_visuals: Vec::new(),
+            telemetry: StepTelemetry {
+                altitude: 65.75,
+                speed_mps: 1.3,
+                vertical_speed: 1.2,
+                lift_ratio: 0.4,
+                throttle: 0.25,
+                yaw_deg: 0.0,
+                pitch_deg: 0.0,
+                roll_deg: 0.0,
+                grounded: false,
+            },
+        };
+        assert_eq!(
+            ServerMsg::decode(&ServerMsg::PoseUpdate(upd.clone()).encode()),
+            Some(ServerMsg::PoseUpdate(upd))
+        );
+        assert_eq!(
+            ServerMsg::decode(&ServerMsg::SetLocalGrab(9).encode()),
+            Some(ServerMsg::SetLocalGrab(9))
+        );
     }
 }

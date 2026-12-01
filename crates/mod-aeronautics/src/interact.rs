@@ -10,6 +10,7 @@ pub(crate) struct VesselHit {
     pub vessel_id: u64,
     pub block_index: usize,
     pub local: Pos,
+    pub local_point: Vec3,
     pub block_id: String,
     pub distance: f64,
 }
@@ -19,6 +20,7 @@ pub(crate) enum VesselInteraction {
     TogglePilot { vessel_id: u64, seat: Pos },
     CycleBurner { vessel_id: u64 },
     MountTire { vessel_id: u64, block_index: usize, tire: TireKind },
+    GrabToggle { vessel_id: u64, hit_point_local: Vec3, distance: f64 },
     Disassemble { vessel_id: u64 },
 }
 
@@ -71,10 +73,12 @@ pub(crate) fn raycast_vessel_blocks(
                 if let Some(frac) = ray_aabb(local_eye, local_dir, 1.0, bmin, bmax) {
                     let distance = frac * max_dist;
                     if best.as_ref().is_none_or(|b| distance < b.distance) {
+                        let local_point = v_add(local_eye, v_scale(local_dir, frac));
                         best = Some(VesselHit {
                             vessel_id,
                             block_index,
                             local: cell.local,
+                            local_point,
                             block_id: cell.id.clone(),
                             distance,
                         });
@@ -97,6 +101,13 @@ pub(crate) fn classify_hit(
     {
         return Some(VesselInteraction::Disassemble {
             vessel_id: hit.vessel_id,
+        });
+    }
+    if held_id == "simulated:creative_physics_staff" {
+        return Some(VesselInteraction::GrabToggle {
+            vessel_id: hit.vessel_id,
+            hit_point_local: hit.local_point,
+            distance: hit.distance,
         });
     }
     if hit.block_id == "offroad:wheel_mount"
@@ -177,5 +188,13 @@ mod tests {
             raycast_vessel_blocks(&[(3, &body)], from_back, back_dir, 6.0).expect("must hit back");
         assert_eq!(back_hit.local, [0, 0, 1]);
         assert_eq!(back_hit.block_id, "simulated:steering_wheel");
+        assert!(matches!(
+            classify_hit(&back_hit, "simulated:creative_physics_staff", false),
+            Some(VesselInteraction::GrabToggle { vessel_id: 3, .. })
+        ));
+        assert_eq!(
+            classify_hit(&back_hit, "simulated:creative_physics_staff", true),
+            Some(VesselInteraction::Disassemble { vessel_id: 3 })
+        );
     }
 }

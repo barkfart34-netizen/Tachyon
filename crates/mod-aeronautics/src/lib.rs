@@ -56,9 +56,11 @@ impl IPayloadHandler for NetHandler {
                 if let Some(msg) = net::ServerMsg::decode(&payload.0) {
                     match msg {
                         net::ServerMsg::Snapshot(snap) => solid::apply_snapshot(snap),
+                        net::ServerMsg::PoseUpdate(upd) => solid::apply_pose_update(upd),
                         net::ServerMsg::Glue(view) => glue::update(Some(view)),
                         net::ServerMsg::Remove(id) => solid::remove_vessel(id),
                         net::ServerMsg::SetLocalPilot(id) => solid::set_local_pilot_vessel(id),
+                        net::ServerMsg::SetLocalGrab(id) => solid::set_local_grab_vessel(id),
                     }
                 }
             }
@@ -158,7 +160,28 @@ impl Hooks for Mod {
     }
 
     fn left_click_block(&self, host: &mut dyn ServerHost, event: &mut mod_api::LeftClickBlockEvent) -> Flow {
-        server::remove_glue(host, event.pos)
+        if server::remove_glue(host, event.pos) == Flow::Cancel {
+            return Flow::Cancel;
+        }
+        server::left_click_block_staff(host)
+    }
+
+    fn left_click_empty(
+        &self,
+        host: &mut dyn ClientHost,
+        _event: &mut mod_api::LeftClickEmptyEvent,
+    ) {
+        if solid::local_grab_vessel_id().is_some() || solid::has_vessels_in(host.dimension()) {
+            let pkt = net::PilotPacket {
+                vessel_id: 0,
+                input: PilotInput::default(),
+                action: net::ACTION_STAFF_THROW,
+            };
+            let _ = host.send_payload_to_server(
+                &PayloadId(net::PAYLOAD_ID.to_owned()),
+                PayloadBytes(pkt.encode()),
+            );
+        }
     }
 
     fn standalone_models(

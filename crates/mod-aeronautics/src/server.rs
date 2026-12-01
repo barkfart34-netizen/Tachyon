@@ -1,6 +1,7 @@
 //! Authoritative 20 TPS server simulation, assembly/disassembly, interactions, and `/aero` commands.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use create_kinetics::{Axis, Dir};
 use create_kinetics::rules::{chassis, contraption::{State as CreateState, Transform}, super_glue::{GlueBox, GlueSet, minimised}};
 use serde::{Serialize, Deserialize};
@@ -8,21 +9,22 @@ use crate::transfer::{self, CargoBlock, Cell, Edit, error};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
-use aeronautics_physics::math::{Vec3, v_len, v_sub};
+use aeronautics_physics::math::{Quat, Vec3, v_add, v_len, v_scale, v_sub};
 use aeronautics_physics::{
-    Facing, PilotInput, Pos, RigidContraption, StepTelemetry, TireKind, WorldBlockSample,
-    assembly::assemble_connected, burner_state_for_heat,
+    Facing, GrabTarget, PilotInput, Pos, RigidContraption, StepTelemetry, TireKind, VesselDrive,
+    WorldBlockSample, assembly::assemble_connected, burner_state_for_heat,
 };
 use mod_api::{
     BlockMetadata, BlockState, BlockStateRecord, BlockUpdateFlags, Command as GameCommand,
-    CommandInvocation, CommandSource, Flow, Hand, HostBlockStates, InteractionResult, PayloadBytes,
-    PayloadId, PlayerRef, RightClickBlockEvent, RightClickItemEvent, ServerHost, SoundSource,
-    Text,
+    CommandInvocation, CommandSource, EquipmentSlot, Flow, Hand, HostBlockStates,
+    InteractionResult, PayloadBytes, PayloadId, PlayerRef, RightClickBlockEvent,
+    RightClickItemEvent, ServerHost, SoundSource, Text,
 };
 
 use crate::net::{
     ACTION_BURNER_DOWN, ACTION_BURNER_UP, ACTION_DISASSEMBLE, ACTION_INTERACT_VESSEL,
-    ACTION_TOGGLE_PILOT, PAYLOAD_ID, PilotPacket, ServerMsg, snapshot_from,
+    ACTION_STAFF_THROW, ACTION_TOGGLE_PILOT, PAYLOAD_ID, PilotPacket, ServerMsg,
+    VesselPoseUpdate, snapshot_from,
 };
 
 const USAGES: [(&str, u8); 5] = [
@@ -33,6 +35,13 @@ const USAGES: [(&str, u8); 5] = [
     ("aero status", 0),
 ];
 const MAX_BLOCKS: usize = 2048;
+
+#[derive(Clone, Debug)]
+struct StaffGrab {
+    vessel_id: u64,
+    grab_local: Vec3,
+    hold_dist: f64,
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 struct ActiveVessel {
@@ -50,6 +59,22 @@ struct ActiveVessel {
     pilot_seat: Option<Pos>,
     #[serde(skip)]
     last_input: PilotInput,
+    #[serde(skip)]
+    hull: Option<Arc<crate::entity_collision::Hull>>,
+    #[serde(skip)]
+    pending_impulse: Vec3,
+    #[serde(skip)]
+    pending_ang_impulse: Vec3,
+    #[serde(skip)]
+    last_broadcast_pos: Vec3,
+    #[serde(skip)]
+    last_broadcast_ori: Quat,
+    #[serde(skip)]
+    last_broadcast_prop: f32,
+    #[serde(skip)]
+    last_broadcast_tick: u64,
+    #[serde(skip)]
+    last_broadcast_grab: Option<u128>,
 }
 
 impl ActiveVessel {
@@ -65,15 +90,63 @@ impl ActiveVessel {
         })
     }
 
-    fn snapshot(&self) -> crate::net::VesselSnapshot {
+    fn snapshot(&self, grabbed_by: Option<u128>) -> crate::net::VesselSnapshot {
         let mut snap = snapshot_from(&self.body, &self.dimension, self.pilot, self.telemetry);
         snap.pilot_seat = self.pilot_seat;
+        snap.grabbed_by = grabbed_by;
         for (block, cargo) in snap.blocks.iter_mut().zip(&self.cargo) {
             if cargo.state != block.block_id {
                 block.state = Some(cargo.state.clone());
             }
         }
         snap
+    }
+
+    fn ensure_hull(&mut self, grabbed_by: Option<u128>) -> Arc<crate::entity_collision::Hull> {
+        if let Some(h) = &self.hull {
+            return Arc::clone(h);
+        }
+        let snap = self.snapshot(grabbed_by);
+        let h = Arc::new(crate::entity_collision::Hull::new(&snap));
+        self.hull = Some(Arc::clone(&h));
+        h
+    }
+
+    fn pose_update(&self, grabbed_by: Option<u128>) -> VesselPoseUpdate {
+        VesselPoseUpdate {
+            id: self.body.id,
+            position: self.body.position,
+            velocity: self.body.velocity,
+            orientation: self.body.orientation,
+            angular_velocity: self.body.angular_velocity,
+            engine_rpm: self.body.engine_rpm,
+            burner_heat: self.body.burner_heat,
+            propeller_angle: self.body.propeller_angle,
+            grabbed_by,
+            wheel_visuals: self.body.wheel_visuals.clone(),
+            telemetry: self.telemetry,
+        }
+    }
+
+    fn pose_only_snapshot(&self, grabbed_by: Option<u128>) -> crate::net::VesselSnapshot {
+        crate::net::VesselSnapshot {
+            id: self.body.id,
+            dimension: self.dimension.clone(),
+            position: self.body.position,
+            velocity: self.body.velocity,
+            orientation: self.body.orientation,
+            angular_velocity: self.body.angular_velocity,
+            center_of_mass: self.body.mass.center_of_mass,
+            engine_rpm: self.body.engine_rpm,
+            burner_heat: self.body.burner_heat,
+            pilot_uuid: self.pilot,
+            pilot_seat: self.pilot_seat,
+            grabbed_by,
+            propeller_angle: self.body.propeller_angle,
+            wheel_visuals: Vec::new(),
+            telemetry: self.telemetry,
+            blocks: Vec::new(),
+        }
     }
 }
 
@@ -83,6 +156,8 @@ struct State {
     vessels: HashMap<u64, ActiveVessel>,
     #[serde(skip)]
     pilots: HashMap<u128, u64>,
+    #[serde(skip)]
+    grabs: HashMap<u128, StaffGrab>,
     #[serde(with = "position_map")]
     mounted_tires: HashMap<(String, Pos), TireKind>,
     #[serde(with = "position_map")]
@@ -171,12 +246,40 @@ pub(crate) fn clear() {
     *lock() = State::default();
 }
 
+fn grabber_of(grabs: &HashMap<u128, StaffGrab>, vessel_id: u64) -> Option<u128> {
+    grabs
+        .iter()
+        .find_map(|(&uuid, g)| (g.vessel_id == vessel_id).then_some(uuid))
+}
+
+fn held_item_id(host: &dyn ServerHost, player: PlayerRef) -> String {
+    host.living(player.entity())
+        .and_then(|l| l.equipment(host, EquipmentSlot::MainHand))
+        .map(|st| st.item().id(host))
+        .unwrap_or_default()
+}
+
+fn release_grab_in(grabs: &mut HashMap<u128, StaffGrab>, player_uuid: u128) -> Option<u64> {
+    grabs.remove(&player_uuid).map(|g| g.vessel_id)
+}
+
+fn release_grab(host: &mut dyn ServerHost, player_uuid: u128) -> Option<u64> {
+    let vid = {
+        let mut s = lock();
+        release_grab_in(&mut s.grabs, player_uuid)
+    };
+    if vid.is_some() {
+        send_to_player(host, player_uuid, &ServerMsg::SetLocalGrab(0));
+    }
+    vid
+}
+
 pub(crate) fn player_logged_in(host: &mut dyn ServerHost, player_uuid: u128) {
     let snaps: Vec<_> = {
         let s = lock();
         s.vessels
             .values()
-            .map(ActiveVessel::snapshot)
+            .map(|v| v.snapshot(grabber_of(&s.grabs, v.body.id)))
             .collect()
     };
     for snap in snaps {
@@ -188,14 +291,19 @@ pub(crate) fn player_logged_out(host: &mut dyn ServerHost, player_uuid: u128) {
     let updated = {
         let mut s = lock();
         s.glue_first_corner.remove(&player_uuid);
-        if let Some(vid) = s.pilots.remove(&player_uuid)
-            && let Some(v) = s.vessels.get_mut(&vid)
-            && v.pilot == Some(player_uuid)
-        {
-            v.pilot = None;
-            v.pilot_seat = None;
-            v.last_input = PilotInput::default();
-            Some(v.snapshot())
+        s.grabs.remove(&player_uuid);
+        if let Some(vid) = s.pilots.remove(&player_uuid) {
+            let grabber = grabber_of(&s.grabs, vid);
+            if let Some(v) = s.vessels.get_mut(&vid)
+                && v.pilot == Some(player_uuid)
+            {
+                v.pilot = None;
+                v.pilot_seat = None;
+                v.last_input = PilotInput::default();
+                Some(v.snapshot(grabber))
+            } else {
+                None
+            }
         } else {
             None
         }
@@ -350,6 +458,7 @@ pub(crate) fn assemble_at(
         next.mounted_tires.remove(&(dimension.to_owned(), pos));
         next.burner_heat.remove(&(dimension.to_owned(), pos));
     }
+    contraption.refresh_structure();
 
     let count = contraption.blocks.len();
     let telemetry = StepTelemetry {
@@ -383,18 +492,29 @@ pub(crate) fn assemble_at(
         old_v.last_input = PilotInput::default();
     }
     next.next_id = id;
-    let vessel = ActiveVessel {
-                dimension: dimension.to_owned(),
-                body: contraption,
-                cargo,
-                glue: carried,
-                super_glue,
-                telemetry,
-                pilot: pilot_uuid,
-                pilot_seat: None,
-                last_input: PilotInput::default(),
+    let init_pos = contraption.position;
+    let init_ori = contraption.orientation;
+    let mut vessel = ActiveVessel {
+        dimension: dimension.to_owned(),
+        body: contraption,
+        cargo,
+        glue: carried,
+        super_glue,
+        telemetry,
+        pilot: pilot_uuid,
+        pilot_seat: None,
+        last_input: PilotInput::default(),
+        hull: None,
+        pending_impulse: [0.0; 3],
+        pending_ang_impulse: [0.0; 3],
+        last_broadcast_pos: init_pos,
+        last_broadcast_ori: init_ori,
+        last_broadcast_prop: 0.0,
+        last_broadcast_tick: 0,
+        last_broadcast_grab: None,
     };
-    let snap = vessel.snapshot();
+    let snap = vessel.snapshot(None);
+    vessel.hull = Some(Arc::new(crate::entity_collision::Hull::new(&snap)));
     next.vessels.insert(id, vessel);
     transfer::apply(host, level, &edits, |host| commit_transfer(host, &next, &create_glue, &remaining))?;
     *lock() = next;
@@ -414,6 +534,14 @@ pub(crate) fn disassemble_vessel(
     let mut next = lock().clone();
     let vessel = next.vessels.remove(&vessel_id).ok_or_else(|| error("missing"))?;
     if let Some(uuid) = vessel.pilot { next.pilots.remove(&uuid); }
+    let grabbers: Vec<u128> = next
+        .grabs
+        .iter()
+        .filter_map(|(&u, g)| (g.vessel_id == vessel_id).then_some(u))
+        .collect();
+    for u in &grabbers {
+        next.grabs.remove(u);
+    }
     let level = host.level(&vessel.dimension).filter(|l| l.in_place(&*host)).ok_or_else(|| error("unloaded"))?;
 
     let snapped = vessel.body.snap_disassembly();
@@ -450,6 +578,9 @@ pub(crate) fn disassemble_vessel(
     if let Some(pilot) = vessel.pilot {
         send_to_player(host, pilot, &ServerMsg::SetLocalPilot(0));
     }
+    for u in grabbers {
+        send_to_player(host, u, &ServerMsg::SetLocalGrab(0));
+    }
     broadcast_msg(host, &ServerMsg::Remove(vessel_id));
     if let Some(uuid) = actor_uuid {
         tell(host, uuid, &format!("Kendaraan didaratkan ({count} blok dipasang kembali)."));
@@ -464,11 +595,28 @@ pub(crate) fn on_client_packet(host: &mut dyn ServerHost, player_uuid: u128, dat
         ACTION_INTERACT_VESSEL => {
             let held_id = host
                 .player(player_uuid)
-                .and_then(|p| host.living(p.entity()))
-                .and_then(|l| l.equipment(&*host, mod_api::EquipmentSlot::MainHand))
-                .map(|st| st.item().id(&*host))
+                .map(|p| held_item_id(&*host, p))
                 .unwrap_or_default();
-            try_interact_vessel(host, player_uuid, None, &held_id);
+            if held_id == "simulated:creative_physics_staff"
+                && let Some(grab_vid) = lock().grabs.get(&player_uuid).map(|g| g.vessel_id)
+            {
+                let sneaking = host
+                    .player(player_uuid)
+                    .and_then(|p| p.is_secondary_use_active(&*host))
+                    .unwrap_or(false);
+                if sneaking {
+                    if let Err(err) = disassemble_vessel(host, grab_vid, Some(player_uuid)) {
+                        tell_error(host, player_uuid, err);
+                    }
+                } else {
+                    release_grab(host, player_uuid);
+                }
+            } else {
+                try_interact_vessel(host, player_uuid, None, &held_id);
+            }
+        }
+        ACTION_STAFF_THROW => {
+            on_staff_throw(host, player_uuid);
         }
         ACTION_DISASSEMBLE => {
             let target_id = lock().pilots.get(&player_uuid).copied();
@@ -484,16 +632,17 @@ pub(crate) fn on_client_packet(host: &mut dyn ServerHost, player_uuid: u128, dat
             let mut new_heat = None;
             {
                 let mut s = lock();
-                if let Some(&vid) = s.pilots.get(&player_uuid)
-                    && let Some(v) = s.vessels.get_mut(&vid)
-                {
-                    if pkt.action == ACTION_BURNER_UP {
-                        v.body.burner_heat = (v.body.burner_heat + 3).min(15);
-                    } else {
-                        v.body.burner_heat = v.body.burner_heat.saturating_sub(3);
+                if let Some(&vid) = s.pilots.get(&player_uuid) {
+                    let grabber = grabber_of(&s.grabs, vid);
+                    if let Some(v) = s.vessels.get_mut(&vid) {
+                        if pkt.action == ACTION_BURNER_UP {
+                            v.body.burner_heat = (v.body.burner_heat + 3).min(15);
+                        } else {
+                            v.body.burner_heat = v.body.burner_heat.saturating_sub(3);
+                        }
+                        new_heat = Some(v.body.burner_heat);
+                        snap_to_send = Some(v.snapshot(grabber));
                     }
-                    new_heat = Some(v.body.burner_heat);
-                    snap_to_send = Some(v.snapshot());
                 }
             }
             if let Some(snap) = snap_to_send {
@@ -515,11 +664,93 @@ pub(crate) fn on_client_packet(host: &mut dyn ServerHost, player_uuid: u128, dat
     }
 }
 
+fn on_staff_throw(host: &mut dyn ServerHost, player_uuid: u128) -> bool {
+    let Some(player) = host.player(player_uuid) else { return false };
+    let dim = player_dim(host, player);
+    let Some((eye, look)) = crate::interact::player_eye_and_look(&*host, player) else {
+        return false;
+    };
+    let held_id = held_item_id(&*host, player);
+    let is_staff = held_id == "simulated:creative_physics_staff";
+
+    let mut launched_at: Option<(Vec3, bool)> = None;
+    {
+        let mut s = lock();
+        if let Some(grab) = s.grabs.remove(&player_uuid) {
+            if let Some(v) = s.vessels.get_mut(&grab.vessel_id) {
+                let speed = if is_staff { 18.0 } else { 7.0 };
+                let dir = [look[0], (look[1] + 0.14).clamp(-1.0, 1.0), look[2]];
+                let impulse = v_scale(dir, speed * v.body.mass.total_mass);
+                v.pending_impulse = v_add(v.pending_impulse, impulse);
+                v.last_broadcast_grab = Some(u128::MAX);
+                launched_at = Some((v.body.local_to_world(v.body.mass.center_of_mass), true));
+            }
+        } else {
+            let reach = if is_staff { 8.0 } else { 4.5 };
+            let hit = {
+                let candidates: Vec<(u64, &RigidContraption)> = s
+                    .vessels
+                    .values()
+                    .filter(|v| v.dimension == dim)
+                    .map(|v| (v.body.id, &v.body))
+                    .collect();
+                crate::interact::raycast_vessel_blocks(&candidates, eye, look, reach)
+            };
+            if let Some(hit) = hit
+                && let Some(v) = s.vessels.get_mut(&hit.vessel_id)
+            {
+                let mass = v.body.mass.total_mass;
+                let dv = if is_staff {
+                    14.0
+                } else {
+                    (5.0 * 150.0 / mass.max(150.0)).clamp(1.2, 5.5)
+                };
+                let dir = [look[0], (look[1] + 0.12).clamp(-1.0, 1.0), look[2]];
+                v.pending_impulse = v_add(v.pending_impulse, v_scale(dir, dv * mass));
+                let world_hit = v.body.local_to_world(hit.local_point);
+                launched_at = Some((world_hit, false));
+            }
+        }
+    }
+
+    if let Some((pt, was_grab)) = launched_at {
+        if was_grab {
+            send_to_player(host, player_uuid, &ServerMsg::SetLocalGrab(0));
+        }
+        if let Some(level) = host.level(&dim) {
+            let _ = level.play_sound(
+                host,
+                if is_staff { "minecraft:entity.snowball.throw" } else { "minecraft:block.wood.hit" },
+                pt,
+                SoundSource::Players,
+                0.7,
+                if is_staff { 1.25 } else { 0.9 },
+            );
+        }
+        true
+    } else {
+        false
+    }
+}
+
+pub(crate) fn left_click_block_staff(host: &mut dyn ServerHost) -> Flow {
+    let Some(player) = host.players().acting_player() else { return Flow::Continue };
+    let player_uuid = player.uuid();
+    let held_id = held_item_id(&*host, player);
+    let has_grab = lock().grabs.contains_key(&player_uuid);
+    if held_id == "simulated:creative_physics_staff" || has_grab {
+        on_staff_throw(host, player_uuid);
+        return Flow::Cancel;
+    }
+    Flow::Continue
+}
+
 fn toggle_pilot_nearest(host: &mut dyn ServerHost, player_uuid: u128) {
     let Some(player) = host.player(player_uuid) else { return };
     let dim = player_dim(host, player);
     let Some(ppos) = player.entity().position(host) else { return };
 
+    release_grab(host, player_uuid);
     let mut snap_to_send = None;
     let mut pilot_vid: Option<u64> = None;
     let msg: Option<String>;
@@ -527,11 +758,12 @@ fn toggle_pilot_nearest(host: &mut dyn ServerHost, player_uuid: u128) {
     {
         let mut s = lock();
         if let Some(cur_id) = s.pilots.remove(&player_uuid) {
+            let grabber = grabber_of(&s.grabs, cur_id);
             if let Some(v) = s.vessels.get_mut(&cur_id) {
                 v.pilot = None;
                 v.pilot_seat = None;
                 v.last_input = PilotInput::default();
-                snap_to_send = Some(v.snapshot());
+                snap_to_send = Some(v.snapshot(grabber));
             }
             pilot_vid = Some(0);
             msg = Some("Keluar dari kendali kemudi.".to_owned());
@@ -545,10 +777,11 @@ fn toggle_pilot_nearest(host: &mut dyn ServerHost, player_uuid: u128) {
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(id, _)| id);
             if let Some(vid) = best_id {
+                let grabber = grabber_of(&s.grabs, vid);
                 if let Some(v) = s.vessels.get_mut(&vid) {
                     v.pilot = Some(player_uuid);
                     let blocks_len = v.body.blocks.len();
-                    snap_to_send = Some(v.snapshot());
+                    snap_to_send = Some(v.snapshot(grabber));
                     pilot_vid = Some(vid);
                     msg = Some(format!("Mengendalikan kendaraan #{vid} ({blocks_len} blok)."));
                     s.pilots.insert(player_uuid, vid);
@@ -594,6 +827,29 @@ pub(crate) fn right_click_block(
         .unwrap_or_default();
     if let Some(tick) = level.game_time(&*host) {
         lock().last_block_click.insert(player_uuid, tick);
+    }
+
+    if held_id == "simulated:creative_physics_staff"
+        && let Some(grab_vid) = lock().grabs.get(&player_uuid).map(|g| g.vessel_id)
+    {
+        let sneaking = player.is_secondary_use_active(&*host).unwrap_or(false);
+        if sneaking {
+            if let Err(err) = disassemble_vessel(host, grab_vid, Some(player_uuid)) {
+                tell_error(host, player_uuid, err);
+            }
+        } else {
+            release_grab(host, player_uuid);
+            let _ = level.play_sound(
+                host,
+                "minecraft:entity.item.pickup",
+                event.click.hit.point,
+                SoundSource::Players,
+                0.45,
+                0.75,
+            );
+        }
+        *event.cancellation_result = InteractionResult::Consume;
+        return Flow::Cancel;
     }
 
     if held_id != "simulated:honey_glue" {
@@ -735,11 +991,19 @@ pub(crate) fn right_click_block(
     if block_id == "simulated:physics_assembler" || held_id == "simulated:creative_physics_staff" {
         match assemble_at(host, &dimension, pos, None) {
             Ok((id, count)) => {
-                tell(
-                    host,
-                    player_uuid,
-                    &format!("Kendaraan #{id} dirakit ({count} blok)! Naik ke kursi/dek lalu tekan V, tombol Pilot, atau /aero pilot untuk mengemudi (/aero land untuk mendarat)."),
-                );
+                if held_id == "simulated:creative_physics_staff" {
+                    tell(
+                        host,
+                        player_uuid,
+                        &format!("Blok fisika #{id} ({count} blok) siap! Klik bloknya untuk mengangkat & menggerakkan, pukul untuk melempar, Jongkok+klik untuk pasang kembali."),
+                    );
+                } else {
+                    tell(
+                        host,
+                        player_uuid,
+                        &format!("Kendaraan #{id} dirakit ({count} blok)! Naik ke kursi/dek lalu tekan V, tombol Pilot, atau /aero pilot untuk mengemudi (/aero land untuk mendarat)."),
+                    );
+                }
             }
             Err(err) => tell_error(host, player_uuid, err),
         }
@@ -828,7 +1092,9 @@ fn try_interact_vessel(
     let Some((eye, look)) = crate::interact::player_eye_and_look(&*host, player) else {
         return false;
     };
-    let default_reach = if player.game_mode(&*host).is_some_and(|m| m as i32 == 1) {
+    let default_reach = if held_id == "simulated:creative_physics_staff" {
+        8.0
+    } else if player.game_mode(&*host).is_some_and(|m| m as i32 == 1) {
         5.0
     } else {
         4.5
@@ -858,12 +1124,77 @@ fn try_interact_vessel(
             }
             true
         }
+        crate::interact::VesselInteraction::GrabToggle { vessel_id, hit_point_local, distance } => {
+            let mut released_other: Option<u128> = None;
+            let mut now_grabbed = false;
+            {
+                let mut s = lock();
+                let same = s
+                    .grabs
+                    .get(&player_uuid)
+                    .is_some_and(|g| g.vessel_id == vessel_id);
+                if same {
+                    s.grabs.remove(&player_uuid);
+                    if let Some(v) = s.vessels.get_mut(&vessel_id) {
+                        v.last_broadcast_grab = Some(u128::MAX);
+                    }
+                } else {
+                    s.grabs.retain(|&u, g| {
+                        if g.vessel_id == vessel_id && u != player_uuid {
+                            released_other = Some(u);
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                    s.grabs.insert(
+                        player_uuid,
+                        StaffGrab {
+                            vessel_id,
+                            grab_local: hit_point_local,
+                            hold_dist: distance.clamp(2.5, 7.5),
+                        },
+                    );
+                    if let Some(v) = s.vessels.get_mut(&vessel_id) {
+                        v.last_broadcast_grab = Some(u128::MAX);
+                    }
+                    now_grabbed = true;
+                }
+            }
+            if let Some(other) = released_other {
+                send_to_player(host, other, &ServerMsg::SetLocalGrab(0));
+            }
+            send_to_player(
+                host,
+                player_uuid,
+                &ServerMsg::SetLocalGrab(if now_grabbed { vessel_id } else { 0 }),
+            );
+            if let Some(level) = host.level(&dim) {
+                let _ = level.play_sound(
+                    host,
+                    "minecraft:entity.experience_orb.pickup",
+                    v_add(eye, v_scale(look, hit.distance)),
+                    SoundSource::Players,
+                    0.45,
+                    if now_grabbed { 1.35 } else { 0.85 },
+                );
+            }
+            if now_grabbed {
+                tell(
+                    host,
+                    player_uuid,
+                    &format!("Mengangkat kapal #{vessel_id} — geser kamera untuk memindahkan, klik untuk melepas, pukul untuk melempar."),
+                );
+            }
+            true
+        }
         crate::interact::VesselInteraction::CycleBurner { vessel_id } => {
             let mut snap_out = None;
             let mut world_pt = [0.0; 3];
             let mut heat_out = 0;
             {
                 let mut s = lock();
+                let grabber = grabber_of(&s.grabs, vessel_id);
                 if let Some(v) = s.vessels.get_mut(&vessel_id) {
                     v.body.burner_heat = match v.body.burner_heat {
                         0 => 5,
@@ -877,7 +1208,7 @@ fn try_interact_vessel(
                         f64::from(hit.local[1]) + 0.5,
                         f64::from(hit.local[2]) + 0.5,
                     ]);
-                    snap_out = Some(v.snapshot());
+                    snap_out = Some(v.snapshot(grabber));
                 }
             }
             if let Some(snap) = snap_out {
@@ -904,6 +1235,7 @@ fn try_interact_vessel(
             let mut world_pt = [0.0; 3];
             {
                 let mut s = lock();
+                let grabber = grabber_of(&s.grabs, vessel_id);
                 if let Some(v) = s.vessels.get_mut(&vessel_id)
                     && let Some(local) = v.body.blocks.get_mut(block_index).map(|cell| {
                         cell.tire = Some(tire);
@@ -916,7 +1248,8 @@ fn try_interact_vessel(
                         f64::from(local[2]) + 0.5,
                     ]);
                     v.body.refresh_structure();
-                    snap_out = Some(v.snapshot());
+                    v.hull = None;
+                    snap_out = Some(v.snapshot(grabber));
                 }
             }
             if let Some(snap) = snap_out {
@@ -938,6 +1271,7 @@ fn try_interact_vessel(
             }
         }
         crate::interact::VesselInteraction::TogglePilot { vessel_id, seat } => {
+            release_grab(host, player_uuid);
             let mut snaps = Vec::new();
             let mut pilot_vid = None;
             let mut msg = None;
@@ -946,27 +1280,30 @@ fn try_interact_vessel(
                 let current = s.pilots.get(&player_uuid).copied();
                 if current == Some(vessel_id) {
                     s.pilots.remove(&player_uuid);
+                    let grabber = grabber_of(&s.grabs, vessel_id);
                     if let Some(v) = s.vessels.get_mut(&vessel_id) {
                         v.pilot = None;
                         v.pilot_seat = None;
                         v.last_input = PilotInput::default();
-                        snaps.push(v.snapshot());
+                        snaps.push(v.snapshot(grabber));
                     }
                     pilot_vid = Some(0);
                     msg = Some("Keluar dari kendali kemudi.".to_owned());
                 } else if s.vessels.get(&vessel_id).is_some_and(|v| v.pilot.is_none()) {
-                    if let Some(old_id) = s.pilots.insert(player_uuid, vessel_id)
-                        && let Some(old_v) = s.vessels.get_mut(&old_id)
-                    {
-                        old_v.pilot = None;
-                        old_v.pilot_seat = None;
-                        old_v.last_input = PilotInput::default();
-                        snaps.push(old_v.snapshot());
+                    if let Some(old_id) = s.pilots.insert(player_uuid, vessel_id) {
+                        let old_grabber = grabber_of(&s.grabs, old_id);
+                        if let Some(old_v) = s.vessels.get_mut(&old_id) {
+                            old_v.pilot = None;
+                            old_v.pilot_seat = None;
+                            old_v.last_input = PilotInput::default();
+                            snaps.push(old_v.snapshot(old_grabber));
+                        }
                     }
+                    let grabber = grabber_of(&s.grabs, vessel_id);
                     if let Some(v) = s.vessels.get_mut(&vessel_id) {
                         v.pilot = Some(player_uuid);
                         v.pilot_seat = Some(seat);
-                        snaps.push(v.snapshot());
+                        snaps.push(v.snapshot(grabber));
                         pilot_vid = Some(vessel_id);
                         msg = Some(format!("Duduk mengendalikan kapal #{vessel_id}."));
                     }
@@ -1005,6 +1342,23 @@ pub(crate) fn right_click_item(
                 .get(&player_uuid)
                 .is_some_and(|&t| (0..=1).contains(&(tick - t)))
         });
+    let sneaking = host
+        .player(player_uuid)
+        .and_then(|p| p.is_secondary_use_active(&*host))
+        .unwrap_or(false);
+    if !at_block && held_id == "simulated:creative_physics_staff"
+        && let Some(grab_vid) = lock().grabs.get(&player_uuid).map(|g| g.vessel_id)
+    {
+        if sneaking {
+            if let Err(err) = disassemble_vessel(host, grab_vid, Some(player_uuid)) {
+                tell_error(host, player_uuid, err);
+            }
+        } else {
+            release_grab(host, player_uuid);
+        }
+        *event.cancellation_result = InteractionResult::Consume;
+        return Flow::Cancel;
+    }
     if !at_block && held_id != "simulated:honey_glue" && try_interact_vessel(host, player_uuid, None, &held_id) {
         *event.cancellation_result = InteractionResult::Consume;
         return Flow::Cancel;
@@ -1012,10 +1366,6 @@ pub(crate) fn right_click_item(
     if held_id != "simulated:creative_physics_staff" && held_id != "create:wrench" {
         return Flow::Continue;
     }
-    let sneaking = host
-        .player(player_uuid)
-        .and_then(|p| p.is_secondary_use_active(&*host))
-        .unwrap_or(false);
     if !sneaking {
         return Flow::Continue;
     }
@@ -1033,40 +1383,172 @@ pub(crate) fn level_tick(host: &mut dyn ServerHost, level: mod_api::LevelRef) {
         return;
     }
     let dimension = host.dimension();
+    let Some((bottom, height)) = level.height(&*host) else { return };
+    let build_height = bottom..bottom.saturating_add(height);
+
+    // Resolve air states once per tick so build_terrain_colliders skips air without hitting block_shape.
+    let air_states: Vec<_> = ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"]
+        .into_iter()
+        .filter_map(|id| host.block_state_id(id))
+        .collect();
+
+    // Validate active grabs and compute world pull targets.
+    let mut dropped_grabs: Vec<u128> = Vec::new();
+    let mut grab_targets: HashMap<u64, (u128, GrabTarget)> = HashMap::new();
+    let mut walk_pushes: HashMap<u64, Vec3> = HashMap::new();
+    {
+        let mut s = lock();
+        let mut to_remove = Vec::new();
+        for (&player_uuid, grab) in &s.grabs {
+            let Some(v) = s.vessels.get(&grab.vessel_id) else {
+                to_remove.push(player_uuid);
+                continue;
+            };
+            if v.dimension != dimension {
+                continue;
+            }
+            let Some(player) = host.player(player_uuid) else {
+                to_remove.push(player_uuid);
+                continue;
+            };
+            if player_dim(host, player) != dimension
+                || s.pilots.contains_key(&player_uuid)
+                || held_item_id(&*host, player) != "simulated:creative_physics_staff"
+            {
+                to_remove.push(player_uuid);
+                continue;
+            }
+            let Some((eye, look)) = crate::interact::player_eye_and_look(&*host, player) else {
+                to_remove.push(player_uuid);
+                continue;
+            };
+            let vcenter = v.body.local_to_world(v.body.mass.center_of_mass);
+            if v_len(v_sub(eye, vcenter)) > 24.0 {
+                to_remove.push(player_uuid);
+                continue;
+            }
+            grab_targets.insert(
+                grab.vessel_id,
+                (
+                    player_uuid,
+                    GrabTarget {
+                        target_world: v_add(eye, v_scale(look, grab.hold_dist)),
+                        grab_local: grab.grab_local,
+                    },
+                ),
+            );
+        }
+        for u in to_remove {
+            if let Some(g) = s.grabs.remove(&u)
+                && let Some(v) = s.vessels.get_mut(&g.vessel_id)
+            {
+                v.last_broadcast_grab = Some(u128::MAX);
+            }
+            dropped_grabs.push(u);
+        }
+
+        // Gentle horizontal walk-into nudge for loose unpiloted, ungrabbed blocks/vessels.
+        for player in host.players().server_players() {
+            let puuid = player.uuid();
+            if player_dim(host, player) != dimension
+                || s.pilots.contains_key(&puuid)
+                || s.grabs.contains_key(&puuid)
+                || player.is_secondary_use_active(&*host).unwrap_or(false)
+            {
+                continue;
+            }
+            let Some(ppos) = player.entity().position(&*host) else { continue };
+            let pvel = player.entity().velocity(&*host).unwrap_or_default();
+            let hspeed = (pvel[0] * pvel[0] + pvel[2] * pvel[2]).sqrt();
+            if hspeed < 0.03 {
+                continue;
+            }
+            let hdir = [pvel[0] / hspeed, 0.0, pvel[2] / hspeed];
+            for v in s.vessels.values_mut() {
+                if v.dimension != dimension
+                    || v.pilot.is_some()
+                    || v.body.blocks.len() > 64
+                    || grab_targets.contains_key(&v.body.id)
+                {
+                    continue;
+                }
+                let bounds = v
+                    .ensure_hull(None)
+                    .world_bounds((v.body.position, v.body.orientation), v.body.mass.center_of_mass);
+                if ppos[1] < bounds.max[1] - 0.35
+                    && ppos[1] + 1.8 > bounds.min[1] + 0.1
+                    && ppos[0] >= bounds.min[0] - 0.45
+                    && ppos[0] <= bounds.max[0] + 0.45
+                    && ppos[2] >= bounds.min[2] - 0.45
+                    && ppos[2] <= bounds.max[2] + 0.45
+                {
+                    let impulse = v_scale(hdir, v.body.mass.total_mass * hspeed.min(0.28) * 6.0);
+                    let entry = walk_pushes.entry(v.body.id).or_insert([0.0; 3]);
+                    *entry = v_add(*entry, impulse);
+                }
+            }
+        }
+    }
+    for u in dropped_grabs {
+        send_to_player(host, u, &ServerMsg::SetLocalGrab(0));
+    }
+
     struct Moving {
         body: RigidContraption,
-        previous: (Vec3, aeronautics_physics::Quat),
-        input: PilotInput,
+        previous: (Vec3, Quat),
+        drive: VesselDrive,
         telemetry: StepTelemetry,
-        loaded: bool,
+        grabbed_by: Option<u128>,
     }
-    let mut moving: Vec<_> = lock()
-        .vessels
-        .values()
-        .filter(|v| v.dimension == dimension)
-        .map(|v| Moving {
-            previous: (v.body.position, v.body.orientation),
-            body: v.body.clone(),
-            input: v.last_input,
-            telemetry: v.telemetry,
-            loaded: true,
-        })
-        .collect();
+    let mut moving: Vec<_> = {
+        let mut s = lock();
+        s.vessels
+            .values_mut()
+            .filter(|v| v.dimension == dimension)
+            .filter(|v| {
+                let anchor = [
+                    v.body.position[0].floor() as i32,
+                    (v.body.position[1].floor() as i32).clamp(bottom, bottom + height - 1),
+                    v.body.position[2].floor() as i32,
+                ];
+                level.block_state(&*host, anchor).is_some()
+            })
+            .map(|v| {
+                let vid = v.body.id;
+                let grab = grab_targets.get(&vid);
+                let mut imp = std::mem::take(&mut v.pending_impulse);
+                if let Some(&push) = walk_pushes.get(&vid) {
+                    imp = v_add(imp, push);
+                }
+                let ang = std::mem::take(&mut v.pending_ang_impulse);
+                Moving {
+                    previous: (v.body.position, v.body.orientation),
+                    body: v.body.clone(),
+                    drive: VesselDrive {
+                        input: v.last_input,
+                        grab: grab.map(|(_, g)| *g),
+                        impulse_linear: imp,
+                        impulse_angular: ang,
+                    },
+                    telemetry: v.telemetry,
+                    grabbed_by: grab.map(|&(u, _)| u),
+                }
+            })
+            .collect()
+    };
     if moving.is_empty() {
         return;
     }
     moving.sort_unstable_by_key(|v| v.body.id);
-    let Some((bottom, height)) = level.height(&*host) else { return };
-    let build_height = bottom..bottom.saturating_add(height);
+
     let terrain = std::cell::RefCell::new(HashMap::<Pos, Option<std::rc::Rc<[[f64; 6]]>>>::new());
     let empty: std::rc::Rc<[[f64; 6]]> = std::rc::Rc::from([]);
+    let drives: Vec<VesselDrive> = moving.iter().map(|v| v.drive).collect();
 
-    let inputs: Vec<PilotInput> = moving.iter().map(|v| v.input).collect();
-    let any_missing = std::cell::Cell::new(false);
-    let telemetries = {
+    let step_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut refs: Vec<&mut RigidContraption> =
             moving.iter_mut().map(|m| &mut m.body).collect();
-        aeronautics_physics::step_vessels(&mut refs, &inputs, 0.05, &|pos| {
+        aeronautics_physics::step_vessels_with_drives(&mut refs, &drives, 0.05, &|pos| {
             if !build_height.contains(&pos[1]) {
                 return empty.clone();
             }
@@ -1075,35 +1557,74 @@ pub(crate) fn level_tick(host: &mut dyn ServerHost, level: mod_api::LevelRef) {
                 .entry(pos)
                 .or_insert_with(|| {
                     let state = level.block_state(&*host, pos)?;
-                    let boxes =
-                        level.block_shape(&*host, state, pos, mod_api::BlockShapeKind::Collision)?;
+                    if air_states.contains(&state) {
+                        return Some(empty.clone());
+                    }
+                    let boxes = level.block_shape(
+                        &*host,
+                        state,
+                        pos,
+                        mod_api::BlockShapeKind::Collision,
+                    )?;
                     Some(boxes.into())
                 })
                 .clone()
-                .unwrap_or_else(|| {
-                    any_missing.set(true);
-                    empty.clone()
-                })
+                .unwrap_or_else(|| empty.clone())
         })
+    }));
+    let telemetries = match step_result {
+        Ok(t) => t,
+        Err(_) => {
+            log::error!("Aeronautics: caught physics step panic in {dimension}; skipping tick");
+            return;
+        }
     };
-    if any_missing.get() {
-        return;
-    }
     for (m, t) in moving.iter_mut().zip(telemetries) {
         m.telemetry = t;
     }
     let tick = level.game_time(&*host).unwrap_or(0) as u64;
-    for v in moving.into_iter().filter(|v| v.loaded) {
+    for v in moving {
         crate::fx::tick_vessel_fx(host, level, &v.body, tick);
-        let snap = {
+        if v.grabbed_by.is_some() {
+            crate::fx::tick_grab_fx(host, level, &v.body, tick);
+        }
+        let mut to_broadcast = None;
+        let (hull, pose_snap) = {
             let mut s = lock();
             let Some(active) = s.vessels.get_mut(&v.body.id) else { continue };
             active.body = v.body;
             active.telemetry = v.telemetry;
-            active.snapshot()
+
+            let pos_delta = v_len(v_sub(active.body.position, active.last_broadcast_pos));
+            let ori_delta = (0..4)
+                .map(|i| (active.body.orientation[i] - active.last_broadcast_ori[i]).abs())
+                .fold(0.0_f64, f64::max);
+            let prop_delta = (active.body.propeller_angle - active.last_broadcast_prop).abs();
+            let grab_changed = active.last_broadcast_grab != v.grabbed_by;
+            let vel_len = v_len(active.body.velocity);
+            let due_heartbeat = tick.saturating_sub(active.last_broadcast_tick) >= 40;
+            if pos_delta > 1e-4
+                || ori_delta > 1e-4
+                || prop_delta > 1e-3
+                || vel_len > 1e-2
+                || grab_changed
+                || due_heartbeat
+            {
+                active.last_broadcast_pos = active.body.position;
+                active.last_broadcast_ori = active.body.orientation;
+                active.last_broadcast_prop = active.body.propeller_angle;
+                active.last_broadcast_grab = v.grabbed_by;
+                active.last_broadcast_tick = tick;
+                to_broadcast = Some(active.pose_update(v.grabbed_by));
+            }
+            let hull = active.ensure_hull(v.grabbed_by);
+            let snap = active.pose_only_snapshot(v.grabbed_by);
+            (hull, snap)
         };
-        crate::entity_collision::server_pass(host, level, &snap, v.previous);
-        broadcast_msg(host, &ServerMsg::Snapshot(snap));
+        crate::entity_collision::server_pass_with_hull(host, level, &hull, &pose_snap, v.previous);
+        if let Some(upd) = to_broadcast {
+            broadcast_msg(host, &ServerMsg::PoseUpdate(upd));
+        }
     }
 }
 
@@ -1218,29 +1739,13 @@ mod transfer_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aeronautics_physics::{MassProperties, RigidContraption};
+    use aeronautics_physics::RigidContraption;
 
     #[test]
     fn find_land_vessel_for_non_pilot_does_not_deadlock() {
         let _guard = TEST_STATE.lock().unwrap_or_else(PoisonError::into_inner);
         clear();
-        let body = RigidContraption {
-            id: 42,
-            position: [10.0, 70.0, -5.0],
-            velocity: [0.0; 3],
-            orientation: [0.0, 0.0, 0.0, 1.0],
-            angular_velocity: [0.0; 3],
-            throttle: 0.0,
-            burner_heat: 0,
-            engine_rpm: 0.0,
-            blocks: Vec::new(),
-            mass: MassProperties::default(),
-            balloons: Vec::new(),
-            grounded: false,
-            surface_indices: Vec::new(),
-            propeller_angle: 0.0,
-            wheel_visuals: Vec::new(),
-        };
+        let body = RigidContraption::from_blocks(42, [10.0, 70.0, -5.0], Vec::new());
         lock().vessels.insert(
             42,
             ActiveVessel {
@@ -1253,6 +1758,14 @@ mod tests {
                 pilot: None,
                 pilot_seat: None,
                 last_input: PilotInput::default(),
+                hull: None,
+                pending_impulse: [0.0; 3],
+                pending_ang_impulse: [0.0; 3],
+                last_broadcast_pos: [10.0, 70.0, -5.0],
+                last_broadcast_ori: [1.0, 0.0, 0.0, 0.0],
+                last_broadcast_prop: 0.0,
+                last_broadcast_tick: 0,
+                last_broadcast_grab: None,
             },
         );
         let found = find_land_vessel(999, "minecraft:overworld", Some([12.0, 70.0, -4.0]));
@@ -1269,5 +1782,23 @@ mod tests {
         assert!(!WORLD_RUNNING.load(Ordering::Relaxed));
         clear();
         assert!(WORLD_RUNNING.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn staff_impulse_and_empty_shape_fallback_step_cleanly() {
+        let mut grass = aeronautics_physics::BlockCell::new([0, 0, 0], "minecraft:short_grass", Facing::North);
+        grass.shape = Some(Vec::new());
+        let mut body = RigidContraption::from_blocks(99, [0.0, 64.0, 0.0], vec![grass]);
+        let floor = |p: Pos| -> &[[f64; 6]] {
+            if p[1] <= 63 { &[[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]] } else { &[] }
+        };
+        let drive = VesselDrive {
+            impulse_linear: [10.0 * body.mass.total_mass, 2.0 * body.mass.total_mass, 0.0],
+            ..Default::default()
+        };
+        let mut bodies = [&mut body];
+        aeronautics_physics::step_vessels_with_drives(&mut bodies, &[drive], 0.05, &floor);
+        assert!(body.velocity[0] > 5.0 && body.position[0] > 0.2);
+        assert!(body.position[1] >= 63.9);
     }
 }

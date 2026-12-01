@@ -135,7 +135,7 @@ pub(crate) fn draw_animated_parts(
     let time = event.view.game_time as f32 + event.view.partial_tick;
 
     for vessel in &vessels {
-        for b in &vessel.blocks {
+        for b in vessel.blocks.iter() {
             if let Some(model_name) = model_for_block(&b.block_id)
                 && models.contains_key(model_name)
             {
@@ -201,6 +201,24 @@ pub(crate) fn draw_animated_parts(
 
 pub(crate) fn render_gui_post(host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
     let Some(pilot_id) = solid::local_pilot_vessel_id() else {
+        if let Some((grab_id, count)) = solid::local_grab_info() {
+            let line = format!(
+                "PHYSICS STAFF | #{grab_id} ({count} blok) | Tap: Lepas | Pukul: Lempar | Jongkok+Tap: Pasang"
+            );
+            let [screen_w, screen_h] = event.draw.size();
+            let box_w = 372.0_f32.min((screen_w - 24.0).max(210.0));
+            let box_h = 20.0;
+            let x0 = (screen_w - box_w) * 0.5;
+            let y0 = (screen_h - 68.0).max(48.0);
+            event.draw.fill([x0, y0, box_w, box_h], 0xD8_131B24);
+            event.draw.fill([x0, y0, box_w, 1.0], 0xFF_64D4FF);
+            event.draw.fill([x0, y0 + box_h - 1.0, box_w, 1.0], 0xFF_64D4FF);
+            event.draw.fill([x0, y0, 1.0, box_h], 0xFF_64D4FF);
+            event.draw.fill([x0 + box_w - 1.0, y0, 1.0, box_h], 0xFF_64D4FF);
+            let tw = event.draw.text_width(&line);
+            let tx = (x0 + (box_w - tw) * 0.5).max(x0 + 6.0);
+            event.draw.text(&line, [tx, y0 + 5.0], 0xFF_E6F7FF, true);
+        }
         return;
     };
     let vessels = solid::snapshot_for_render(host.dimension());

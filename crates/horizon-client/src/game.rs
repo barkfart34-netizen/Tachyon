@@ -2226,7 +2226,7 @@ impl Game<'_> {
             let light = horizon_client::block_entity_render::vertex_light(world_light);
             let fallback_state = self.pack.assets.registry.default_state("minecraft:oak_planks");
             let mut states = std::collections::HashMap::new();
-            for b in &vessel.blocks {
+            for b in vessel.blocks.iter() {
                 let registry = &self.pack.assets.registry;
                 let captured = b.state.as_deref().and_then(|text| {
                     *states.entry(text).or_insert_with(|| self.block_state_id(text))

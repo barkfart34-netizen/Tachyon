@@ -39,7 +39,7 @@ impl Hull {
         Self { list, bounds }
     }
 
-    fn world_bounds(&self, (position, orientation): (Vec3, Quat), com: Vec3) -> Aabb {
+    pub(crate) fn world_bounds(&self, (position, orientation): (Vec3, Quat), com: Vec3) -> Aabb {
         let c = to_world(position, orientation, com, self.bounds.center());
         let half = v_scale(v_sub(self.bounds.max, self.bounds.min), 0.5);
         let axes = inverse_rotation(orientation).m;
@@ -205,6 +205,7 @@ pub(crate) fn collide(
     })
 }
 
+#[allow(dead_code)]
 pub(crate) fn server_pass(
     host: &mut dyn ServerHost,
     level: LevelRef,
@@ -212,6 +213,16 @@ pub(crate) fn server_pass(
     previous: (Vec3, Quat),
 ) {
     let hull = Hull::new(snap);
+    server_pass_with_hull(host, level, &hull, snap, previous);
+}
+
+pub(crate) fn server_pass_with_hull(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    hull: &Hull,
+    snap: &VesselSnapshot,
+    previous: (Vec3, Quat),
+) {
     if hull.list.is_empty() {
         return;
     }

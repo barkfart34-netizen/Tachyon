@@ -217,7 +217,7 @@ fn glued_cargo_survives_rollback_obstruction_and_world_reopen() {
     world.refuse_save = false;
     let (id, count) = assemble_at(&mut world, DIM, root, Some(7)).unwrap();
     assert_eq!(count, 3);
-    let snapshot = lock().vessels[&id].snapshot();
+    let snapshot = lock().vessels[&id].snapshot(None);
     let chest_model = snapshot
         .blocks
         .iter()

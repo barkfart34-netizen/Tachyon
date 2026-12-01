@@ -10,7 +10,7 @@ use aeronautics_physics::math::{
 use aeronautics_physics::{BlockRole, WheelVisualState};
 pub use aeronautics_physics::{Facing, TireKind};
 
-use crate::net::{RenderBlock, VesselSnapshot, role_from_code};
+use crate::net::{RenderBlock, VesselPoseUpdate, VesselSnapshot, role_from_code};
 use crate::entity_collision::{self, Hull};
 use create_kinetics::rules::collider::EntityBody;
 use std::sync::Arc;
@@ -21,6 +21,7 @@ pub use mod_create::solid::client::LocalPlayer;
 #[derive(Clone, Debug)]
 pub(crate) struct ClientVessel {
     pub snapshot: VesselSnapshot,
+    pub blocks: Arc<Vec<RenderBlock>>,
     pub prev_position: Vec3,
     pub prev_orientation: Quat,
     pub prev_propeller_angle: f32,
@@ -42,7 +43,7 @@ pub struct RenderVessel {
     pub burner_heat: u8,
     pub propeller_angle: f32,
     pub wheel_visuals: Vec<WheelVisualState>,
-    pub blocks: Vec<RenderBlock>,
+    pub blocks: Arc<Vec<RenderBlock>>,
 }
 
 fn lerp_angle(prev: f32, next: f32, t: f32) -> f32 {
@@ -78,10 +79,11 @@ fn interpolate_wheels(
 /// Returns all live vessels in `dimension` with poses interpolated by `partial`.
 pub fn render_vessels(dimension: &str, partial: f64) -> Vec<RenderVessel> {
     let t = partial.clamp(0.0, 1.0) as f32;
-    snapshot_for_render(dimension)
-        .into_iter()
+    let map = vessels();
+    map.values()
+        .filter(|v| v.snapshot.dimension == dimension)
         .map(|v| {
-            let (position, orientation) = interpolated_pose(&v, partial);
+            let (position, orientation) = interpolated_pose(v, partial);
             let propeller_angle = lerp_angle(v.prev_propeller_angle, v.snapshot.propeller_angle, t);
             let wheel_visuals =
                 interpolate_wheels(&v.prev_wheel_visuals, &v.snapshot.wheel_visuals, t);
@@ -94,7 +96,7 @@ pub fn render_vessels(dimension: &str, partial: f64) -> Vec<RenderVessel> {
                 burner_heat: v.snapshot.burner_heat,
                 propeller_angle,
                 wheel_visuals,
-                blocks: v.snapshot.blocks,
+                blocks: Arc::clone(&v.blocks),
             }
         })
         .collect()
@@ -102,6 +104,11 @@ pub fn render_vessels(dimension: &str, partial: f64) -> Vec<RenderVessel> {
 
 static VESSELS: LazyLock<Mutex<HashMap<u64, ClientVessel>>> = LazyLock::new(Mutex::default);
 static LOCAL_PILOT_VESSEL: AtomicU64 = AtomicU64::new(0);
+static LOCAL_GRAB_VESSEL: AtomicU64 = AtomicU64::new(0);
+
+fn vec_finite_safe(v: &[f64]) -> bool {
+    v.iter().all(|x| x.is_finite() && x.abs() <= 30_000_000.0)
+}
 
 fn vessels() -> MutexGuard<'static, HashMap<u64, ClientVessel>> {
     VESSELS.lock().unwrap_or_else(PoisonError::into_inner)
@@ -116,9 +123,34 @@ pub(crate) fn local_pilot_vessel_id() -> Option<u64> {
     (id != 0).then_some(id)
 }
 
+pub(crate) fn set_local_grab_vessel(id: u64) {
+    LOCAL_GRAB_VESSEL.store(id, Ordering::Relaxed);
+}
+
+pub(crate) fn local_grab_vessel_id() -> Option<u64> {
+    let id = LOCAL_GRAB_VESSEL.load(Ordering::Relaxed);
+    (id != 0).then_some(id)
+}
+
+pub(crate) fn local_grab_info() -> Option<(u64, usize)> {
+    let id = local_grab_vessel_id()?;
+    let map = vessels();
+    map.get(&id).map(|v| (id, v.blocks.len()))
+}
+
 pub(crate) fn apply_snapshot(snap: VesselSnapshot) {
+    if !vec_finite_safe(&snap.position)
+        || !vec_finite_safe(&snap.velocity)
+        || !snap.orientation.iter().all(|v| v.is_finite())
+        || !snap.angular_velocity.iter().all(|v| v.is_finite())
+    {
+        return;
+    }
     if snap.pilot_uuid.is_none() && LOCAL_PILOT_VESSEL.load(Ordering::Relaxed) == snap.id {
         LOCAL_PILOT_VESSEL.store(0, Ordering::Relaxed);
+    }
+    if snap.grabbed_by.is_none() && LOCAL_GRAB_VESSEL.load(Ordering::Relaxed) == snap.id {
+        LOCAL_GRAB_VESSEL.store(0, Ordering::Relaxed);
     }
 
     let mut map = vessels();
@@ -137,8 +169,15 @@ pub(crate) fn apply_snapshot(snap: VesselSnapshot) {
                 snap.wheel_visuals.clone(),
             ),
         };
-    let hull = map.get(&snap.id).filter(|old| old.snapshot.blocks == snap.blocks)
-        .map(|old| Arc::clone(&old.hull)).unwrap_or_else(|| Arc::new(Hull::new(&snap)));
+    let unchanged_blocks = map
+        .get(&snap.id)
+        .filter(|old| old.snapshot.blocks == snap.blocks);
+    let hull = unchanged_blocks
+        .map(|old| Arc::clone(&old.hull))
+        .unwrap_or_else(|| Arc::new(Hull::new(&snap)));
+    let blocks = unchanged_blocks
+        .map(|old| Arc::clone(&old.blocks))
+        .unwrap_or_else(|| Arc::new(snap.blocks.clone()));
     let supported_at = map.get(&snap.id).and_then(|old| old.supported_at);
     let carry_from = map.get(&snap.id).map(|old| {
         old.carry_from.filter(|_| supported_at.is_some())
@@ -148,6 +187,7 @@ pub(crate) fn apply_snapshot(snap: VesselSnapshot) {
         snap.id,
         ClientVessel {
             snapshot: snap,
+            blocks,
             prev_position,
             prev_orientation,
             prev_propeller_angle,
@@ -159,15 +199,52 @@ pub(crate) fn apply_snapshot(snap: VesselSnapshot) {
     );
 }
 
+pub(crate) fn apply_pose_update(upd: VesselPoseUpdate) {
+    if !vec_finite_safe(&upd.position)
+        || !vec_finite_safe(&upd.velocity)
+        || !upd.orientation.iter().all(|v| v.is_finite())
+        || !upd.angular_velocity.iter().all(|v| v.is_finite())
+    {
+        return;
+    }
+    if upd.grabbed_by.is_none() && LOCAL_GRAB_VESSEL.load(Ordering::Relaxed) == upd.id {
+        LOCAL_GRAB_VESSEL.store(0, Ordering::Relaxed);
+    }
+    let mut map = vessels();
+    let Some(v) = map.get_mut(&upd.id) else { return };
+    v.prev_position = v.snapshot.position;
+    v.prev_orientation = v.snapshot.orientation;
+    v.prev_propeller_angle = v.snapshot.propeller_angle;
+    v.prev_wheel_visuals = std::mem::replace(&mut v.snapshot.wheel_visuals, upd.wheel_visuals);
+    if v.supported_at.is_some() {
+        v.carry_from.get_or_insert((v.prev_position, v.prev_orientation));
+    } else {
+        v.carry_from = Some((v.prev_position, v.prev_orientation));
+    }
+    v.snapshot.position = upd.position;
+    v.snapshot.velocity = upd.velocity;
+    v.snapshot.orientation = upd.orientation;
+    v.snapshot.angular_velocity = upd.angular_velocity;
+    v.snapshot.engine_rpm = upd.engine_rpm;
+    v.snapshot.burner_heat = upd.burner_heat;
+    v.snapshot.propeller_angle = upd.propeller_angle;
+    v.snapshot.grabbed_by = upd.grabbed_by;
+    v.snapshot.telemetry = upd.telemetry;
+}
+
 pub(crate) fn remove_vessel(id: u64) {
     if LOCAL_PILOT_VESSEL.load(Ordering::Relaxed) == id {
         LOCAL_PILOT_VESSEL.store(0, Ordering::Relaxed);
+    }
+    if LOCAL_GRAB_VESSEL.load(Ordering::Relaxed) == id {
+        LOCAL_GRAB_VESSEL.store(0, Ordering::Relaxed);
     }
     vessels().remove(&id);
 }
 
 pub fn clear() {
     LOCAL_PILOT_VESSEL.store(0, Ordering::Relaxed);
+    LOCAL_GRAB_VESSEL.store(0, Ordering::Relaxed);
     vessels().clear();
 }
 
@@ -298,10 +375,12 @@ fn player_pass(dimension: Option<&str>, player: &mut LocalPlayer, allowed: &mut 
             v.snapshot.center_of_mass,
             helm_local_pos(&v.snapshot),
         );
-        player.position = seat;
-        player.velocity = [0.0, 0.0, 0.0];
-        player.on_ground = true;
-        player.fall_distance = 0.0;
+        if vec_finite_safe(&seat) {
+            player.position = seat;
+            player.velocity = [0.0, 0.0, 0.0];
+            player.on_ground = true;
+            player.fall_distance = 0.0;
+        }
         return true;
     }
 
@@ -324,11 +403,15 @@ fn player_pass(dimension: Option<&str>, player: &mut LocalPlayer, allowed: &mut 
         }
         changed |= contact.is_some();
     }
-    player.position = body.position;
-    player.velocity = body.motion;
-    player.on_ground = body.on_ground;
-    player.fall_distance = body.fall_distance;
-    changed
+    if vec_finite_safe(&body.position) && body.motion.iter().all(|v| v.is_finite()) {
+        player.position = body.position;
+        player.velocity = body.motion;
+        player.on_ground = body.on_ground;
+        player.fall_distance = body.fall_distance;
+        changed
+    } else {
+        false
+    }
 }
 
 #[cfg(test)]
@@ -352,6 +435,7 @@ mod tests {
             burner_heat: 8,
             pilot_uuid: None,
             pilot_seat: None,
+            grabbed_by: None,
             propeller_angle: 0.0,
             wheel_visuals: Vec::new(),
             telemetry: StepTelemetry::default(),
@@ -402,6 +486,79 @@ mod tests {
         player.velocity[1] = -0.08;
         assert!(local_player_pass(&mut player));
         assert!((player.position[0] - 3.4).abs() < 1e-6);
+        clear();
+    }
+
+    #[test]
+    fn pose_update_preserves_blocks_arc_and_rejects_non_finite() {
+        clear();
+        let snap = VesselSnapshot {
+            id: 5,
+            dimension: "minecraft:overworld".into(),
+            position: [1.0, 64.0, 2.0],
+            velocity: [0.0; 3],
+            orientation: IDENTITY_QUAT,
+            angular_velocity: [0.0; 3],
+            center_of_mass: [0.5, 0.5, 0.5],
+            engine_rpm: 0.0,
+            burner_heat: 0,
+            pilot_uuid: None,
+            pilot_seat: None,
+            grabbed_by: None,
+            propeller_angle: 0.0,
+            wheel_visuals: Vec::new(),
+            telemetry: StepTelemetry::default(),
+            blocks: vec![RenderBlock {
+                state: None,
+                local: [0, 0, 0],
+                block_id: "minecraft:oak_planks".into(),
+                role_code: encode_role(BlockRole::Hull),
+                facing: Facing::North,
+                rgb: 0xAA_AAAA,
+                tire: None,
+                shape: None,
+            }],
+        };
+        apply_snapshot(snap);
+        let first_ptr = Arc::as_ptr(&render_vessels("minecraft:overworld", 1.0)[0].blocks);
+
+        apply_pose_update(VesselPoseUpdate {
+            id: 5,
+            position: [3.0, 66.0, 4.0],
+            velocity: [1.0, 0.5, 0.0],
+            orientation: IDENTITY_QUAT,
+            angular_velocity: [0.0; 3],
+            engine_rpm: 48.0,
+            burner_heat: 10,
+            propeller_angle: 1.25,
+            grabbed_by: Some(42),
+            wheel_visuals: Vec::new(),
+            telemetry: StepTelemetry {
+                altitude: 66.5,
+                speed_mps: 1.1,
+                ..StepTelemetry::default()
+            },
+        });
+        let rendered = render_vessels("minecraft:overworld", 1.0);
+        assert_eq!(rendered.len(), 1);
+        assert_eq!(rendered[0].position, [3.0, 66.0, 4.0]);
+        assert_eq!(Arc::as_ptr(&rendered[0].blocks), first_ptr);
+
+        // Non-finite updates must be ignored cleanly so NaN never reaches LocalPlayer.
+        apply_pose_update(VesselPoseUpdate {
+            id: 5,
+            position: [f64::NAN, 66.0, 4.0],
+            velocity: [0.0; 3],
+            orientation: IDENTITY_QUAT,
+            angular_velocity: [0.0; 3],
+            engine_rpm: 0.0,
+            burner_heat: 0,
+            propeller_angle: 0.0,
+            grabbed_by: None,
+            wheel_visuals: Vec::new(),
+            telemetry: StepTelemetry::default(),
+        });
+        assert_eq!(render_vessels("minecraft:overworld", 1.0)[0].position, [3.0, 66.0, 4.0]);
         clear();
     }
 }
