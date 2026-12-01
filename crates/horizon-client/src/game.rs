@@ -2225,9 +2225,13 @@ impl Game<'_> {
             );
             let light = horizon_client::block_entity_render::vertex_light(world_light);
             let fallback_state = self.pack.assets.registry.default_state("minecraft:oak_planks");
+            let mut states = std::collections::HashMap::new();
             for b in &vessel.blocks {
                 let registry = &self.pack.assets.registry;
-                let state_id = registry
+                let captured = b.state.as_deref().and_then(|text| {
+                    *states.entry(text).or_insert_with(|| self.block_state_id(text))
+                });
+                let state_id = captured.or_else(|| registry
                     .default_state(&b.block_id)
                     .and_then(|def_id| {
                         let mut st = registry.state(def_id)?.clone();
@@ -2247,7 +2251,7 @@ impl Game<'_> {
                         } else {
                             Some(def_id)
                         }
-                    })
+                    }))
                     .or(fallback_state);
                 let offset = glam::Vec3::new(
                     b.local[0] as f32 - com[0] as f32,
@@ -2268,9 +2272,19 @@ impl Game<'_> {
                         mod_aeronautics::solid::TireKind::Monstrous => "offroad:monstrous_tire",
                     };
                     let u = b.facing.unit();
+                    let wv = vessel
+                        .wheel_visuals
+                        .iter()
+                        .find(|w| w.local == b.local)
+                        .copied();
+                    let drop_y = wv.map_or(0.0, |w| {
+                        -(w.rest_length - w.compression - 0.5).clamp(-0.35, 1.1)
+                    });
+                    let steer = wv.map_or(0.0, |w| w.steer_rad);
+                    let spin = wv.map_or(0.0, |w| w.spin_rad);
                     let tire_center = glam::Vec3::new(
                         0.5 + u[0] as f32 * 0.55,
-                        0.5 + u[1] as f32 * 0.55,
+                        0.5 + u[1] as f32 * 0.55 + drop_y,
                         0.5 + u[2] as f32 * 0.55,
                     );
                     let rot = match b.facing {
@@ -2291,7 +2305,11 @@ impl Game<'_> {
                         }
                         mod_aeronautics::solid::Facing::North => glam::Mat4::IDENTITY,
                     };
-                    let tire_mat = block_mat * glam::Mat4::from_translation(tire_center) * rot;
+                    let tire_mat = block_mat
+                        * glam::Mat4::from_translation(tire_center)
+                        * glam::Mat4::from_rotation_y(steer)
+                        * rot
+                        * glam::Mat4::from_rotation_z(spin);
                     let stack = horizon_client::items::ItemStack::new(tire_id, 1);
                     let item_state = self.resolve_item(
                         &stack,

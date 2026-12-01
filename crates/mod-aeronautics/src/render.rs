@@ -1,16 +1,202 @@
-//! Aeronautics flight/rover telemetry HUD (`render_gui_post`).
-//! Real textured 6-DOF block models are submitted by `horizon-client`.
+//! Aeronautics flight/rover HUD (`render_gui_post`) and animated 6-DOF sub-models
+//! (propeller blades, bearing plates, burner fire) submitted via `StandaloneModelsEvent`.
 
-use mod_api::{ClientHost, RenderGuiPostEvent, SubmitCustomGeometryEvent};
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex, PoisonError};
+
+use aeronautics_physics::Facing;
+use aeronautics_physics::math::{Quat, v_add, v_cross, v_scale};
+use mod_api::{
+    ClientHost, Identifier, LightCoords, ModelInstance, ModelRef, Overlay, RenderGuiPostEvent,
+    StandaloneModelsEvent, SubmitCustomGeometryEvent,
+};
 
 use crate::solid;
 
-pub(crate) fn submit_custom_geometry(
-    _host: &dyn ClientHost,
-    _event: &mut SubmitCustomGeometryEvent<'_>,
+const PROPELLER_WOOD: &str = "aeronautics:block/wooden_propeller/propeller";
+const PROPELLER_ANDESITE: &str = "aeronautics:block/andesite_propeller/propeller";
+const PROPELLER_SMART: &str = "aeronautics:block/smart_propeller/propeller";
+const PROPELLER_PLATE: &str = "aeronautics:block/propeller_bearing/bearing_plate";
+const PROPELLER_GYRO_PLATE: &str =
+    "aeronautics:block/gyroscopic_propeller_bearing/metal_bearing_plate";
+const BURNER_FIRE: &str = "aeronautics:block/adjustable_burner/fire";
+
+const STANDALONE_MODELS: [&str; 6] = [
+    PROPELLER_WOOD,
+    PROPELLER_ANDESITE,
+    PROPELLER_SMART,
+    PROPELLER_PLATE,
+    PROPELLER_GYRO_PLATE,
+    BURNER_FIRE,
+];
+
+static MODELS: LazyLock<Mutex<HashMap<&'static str, ModelRef>>> = LazyLock::new(Mutex::default);
+
+pub(crate) fn register_models(event: &mut StandaloneModelsEvent<'_>) {
+    for &id in &STANDALONE_MODELS {
+        let s = id.to_owned();
+        if !event.models.contains(&s) {
+            event.models.push(s);
+        }
+    }
+}
+
+pub(crate) fn on_models_baked(host: &mut dyn ClientHost) {
+    let mut resolved = HashMap::new();
+    for &name in &STANDALONE_MODELS {
+        if let Ok(id) = Identifier::parse(name)
+            && let Ok(model) = host.render_assets().model(&id)
+        {
+            resolved.insert(name, model);
+        }
+    }
+    *MODELS.lock().unwrap_or_else(PoisonError::into_inner) = resolved;
+}
+
+fn model_for_block(block_id: &str) -> Option<&'static str> {
+    match block_id {
+        "aeronautics:wooden_propeller" => Some(PROPELLER_WOOD),
+        "aeronautics:andesite_propeller" => Some(PROPELLER_ANDESITE),
+        "aeronautics:smart_propeller" => Some(PROPELLER_SMART),
+        "aeronautics:propeller_bearing" => Some(PROPELLER_PLATE),
+        "aeronautics:gyroscopic_propeller_bearing" => Some(PROPELLER_GYRO_PLATE),
+        _ => None,
+    }
+}
+
+fn q_mul(a: Quat, b: Quat) -> Quat {
+    [
+        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+        a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
+        a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
+    ]
+}
+
+fn q_axis_angle(axis: [f64; 3], rad: f64) -> Quat {
+    let (s, c) = (0.5 * rad).sin_cos();
+    [c, axis[0] * s, axis[1] * s, axis[2] * s]
+}
+
+fn facing_quat(facing: Facing) -> Quat {
+    let h = std::f64::consts::FRAC_PI_2;
+    match facing {
+        Facing::Up => [1.0, 0.0, 0.0, 0.0],
+        Facing::Down => q_axis_angle([1.0, 0.0, 0.0], std::f64::consts::PI),
+        Facing::North => q_axis_angle([1.0, 0.0, 0.0], -h),
+        Facing::South => q_axis_angle([1.0, 0.0, 0.0], h),
+        Facing::East => q_axis_angle([0.0, 0.0, 1.0], -h),
+        Facing::West => q_axis_angle([0.0, 0.0, 1.0], h),
+    }
+}
+
+fn q_rotate(q: Quat, v: [f64; 3]) -> [f64; 3] {
+    let u = [q[1], q[2], q[3]];
+    let uv = v_cross(u, v);
+    let uuv = v_cross(u, uv);
+    v_add(v, v_add(v_scale(uv, 2.0 * q[0]), v_scale(uuv, 2.0)))
+}
+
+/// Row-major 3x4 affine matrix rotating a `[0..1]^3` model around its `[0.5, 0.5, 0.5]` center.
+fn centered_transform(q: Quat, scale: f32) -> [f32; 12] {
+    let c0 = q_rotate(q, [1.0, 0.0, 0.0]);
+    let c1 = q_rotate(q, [0.0, 1.0, 0.0]);
+    let c2 = q_rotate(q, [0.0, 0.0, 1.0]);
+    let m = [
+        [c0[0] as f32 * scale, c1[0] as f32 * scale, c2[0] as f32 * scale],
+        [c0[1] as f32 * scale, c1[1] as f32 * scale, c2[1] as f32 * scale],
+        [c0[2] as f32 * scale, c1[2] as f32 * scale, c2[2] as f32 * scale],
+    ];
+    let t = [0, 1, 2].map(|r| -0.5 * (m[r][0] + m[r][1] + m[r][2]));
+    [
+        m[0][0], m[0][1], m[0][2], t[0],
+        m[1][0], m[1][1], m[1][2], t[1],
+        m[2][0], m[2][1], m[2][2], t[2],
+    ]
+}
+
+pub(crate) fn draw_animated_parts(
+    host: &dyn ClientHost,
+    event: &mut SubmitCustomGeometryEvent<'_>,
 ) {
-    // Intentionally empty: real textured block models and offroad tires are
-    // rendered via `Game::aeronautics_vessel_geometry` in `horizon-client`.
+    let vessels = solid::render_vessels(host.dimension(), f64::from(event.view.partial_tick));
+    if vessels.is_empty() {
+        return;
+    }
+    let models = MODELS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    if models.is_empty() {
+        return;
+    }
+
+    let mut by_model: HashMap<&'static str, Vec<ModelInstance>> = HashMap::new();
+    let time = event.view.game_time as f32 + event.view.partial_tick;
+
+    for vessel in &vessels {
+        for b in &vessel.blocks {
+            if let Some(model_name) = model_for_block(&b.block_id)
+                && models.contains_key(model_name)
+            {
+                let q = q_mul(
+                    q_mul(vessel.orientation, facing_quat(b.facing)),
+                    q_axis_angle([0.0, 1.0, 0.0], f64::from(vessel.propeller_angle)),
+                );
+                let origin = solid::to_world(
+                    vessel.position,
+                    vessel.orientation,
+                    vessel.center_of_mass,
+                    [
+                        f64::from(b.local[0]) + 0.5,
+                        f64::from(b.local[1]) + 0.5,
+                        f64::from(b.local[2]) + 0.5,
+                    ],
+                );
+                by_model.entry(model_name).or_default().push(ModelInstance::new(
+                    origin,
+                    centered_transform(q, 1.0),
+                    0xFFFF_FFFF,
+                    LightCoords::FULL_BRIGHT,
+                    Overlay::NONE,
+                ));
+            } else if b.block_id == "aeronautics:adjustable_burner"
+                && vessel.burner_heat > 0
+                && models.contains_key(BURNER_FIRE)
+            {
+                let pulse = 0.88 + 0.12 * (time * 0.45).sin();
+                let heat_scale = (0.45 + 0.45 * (f32::from(vessel.burner_heat) / 15.0)) * pulse;
+                let origin = solid::to_world(
+                    vessel.position,
+                    vessel.orientation,
+                    vessel.center_of_mass,
+                    [
+                        f64::from(b.local[0]) + 0.5,
+                        f64::from(b.local[1]) + 0.65,
+                        f64::from(b.local[2]) + 0.5,
+                    ],
+                );
+                let tint = if vessel.burner_heat >= 11 {
+                    0xFF70_D8FF
+                } else {
+                    0xFFFF_FFFF
+                };
+                by_model.entry(BURNER_FIRE).or_default().push(ModelInstance::new(
+                    origin,
+                    centered_transform(vessel.orientation, heat_scale),
+                    tint,
+                    LightCoords::FULL_BRIGHT,
+                    Overlay::NONE,
+                ));
+            }
+        }
+    }
+
+    for (name, instances) in by_model {
+        if let Some(&model_ref) = models.get(name) {
+            let _ = event.draw.draw_model_instances(model_ref, &instances);
+        }
+    }
 }
 
 pub(crate) fn render_gui_post(host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {

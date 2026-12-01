@@ -1,0 +1,13 @@
+{
+  "tachyon_aeronautics.transfer.unloaded": "The vessel or its destination is outside the loaded world.",
+  "tachyon_aeronautics.transfer.cargo": "Could not transfer the block entity and its contents.",
+  "tachyon_aeronautics.transfer.state": "A vessel block state is unavailable.",
+  "tachyon_aeronautics.transfer.write": "Could not move all vessel blocks. The transfer was cancelled.",
+  "tachyon_aeronautics.transfer.rollback": "Could not restore all blocks after a failed transfer. Check the server log.",
+  "tachyon_aeronautics.transfer.blocked": "Cannot land: a block occupies %s, %s, %s.",
+  "tachyon_aeronautics.transfer.save": "Could not access the vessel save. The transfer was cancelled.",
+  "tachyon_aeronautics.transfer.empty": "No movable blocks found at the assembly point.",
+  "tachyon_aeronautics.transfer.limit": "A vessel can carry up to 2048 blocks. Check the glue selection.",
+  "tachyon_aeronautics.transfer.anchor": "This block cannot be assembled.",
+  "tachyon_aeronautics.transfer.missing": "Vessel not found."
+}

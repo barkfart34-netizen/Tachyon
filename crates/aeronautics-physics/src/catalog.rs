@@ -1,7 +1,7 @@
 //! Physical classification of `aeronautics:*`, `simulated:*`, `offroad:*`, `create:*` and vanilla blocks.
 
 /// Wheel tire sizes available on `offroad:wheel_mount`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum TireKind {
     Small,
     Standard,

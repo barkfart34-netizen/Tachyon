@@ -1,8 +1,13 @@
 //! Create Aeronautics (`aeronautics`, `simulated`, `offroad`) Horizon native runtime for Tachyon.
 
 pub mod net;
+mod entity_collision;
+mod fx;
+mod glue;
+mod interact;
 mod render;
 mod server;
+mod transfer;
 pub mod solid;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,7 +20,7 @@ use mod_api::{
     PayloadDirection, PayloadHandleError, PayloadId, PlayerLoggedInEvent, PlayerLoggedOutEvent,
     RegisterCommandsEvent, Registrar, RegistrationContext, RenderGuiPostEvent, RightClickBlockEvent,
     RightClickItemEvent, RunModCommandEvent, ServerHost, ServerStoppedEvent, ServerStoppingEvent,
-    ServerTickEvent, SubmitCustomGeometryEvent,
+    SubmitCustomGeometryEvent,
 };
 
 pub const ID: &str = "tachyon_aeronautics";
@@ -51,6 +56,7 @@ impl IPayloadHandler for NetHandler {
                 if let Some(msg) = net::ServerMsg::decode(&payload.0) {
                     match msg {
                         net::ServerMsg::Snapshot(snap) => solid::apply_snapshot(snap),
+                        net::ServerMsg::Glue(view) => glue::update(Some(view)),
                         net::ServerMsg::Remove(id) => solid::remove_vessel(id),
                         net::ServerMsg::SetLocalPilot(id) => solid::set_local_pilot_vessel(id),
                     }
@@ -67,6 +73,8 @@ struct Mod;
 #[mod_api::horizon_mod]
 impl Hooks for Mod {
     fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
+        glue::register(r);
+        fx::register(r);
         let mut handlers = r.payload_handlers();
         let mut view = handlers.registrar("1");
         let handler = Arc::new(NetHandler);
@@ -77,13 +85,28 @@ impl Hooks for Mod {
         );
     }
 
+    fn server_started(&self, host: &mut dyn ServerHost, _event: &mut mod_api::ServerStartedEvent) {
+        server::load(host);
+    }
+
+    fn level_save(&self, host: &mut dyn ServerHost, _event: &mut mod_api::LevelSaveEvent<'_>) {
+        server::save(host);
+    }
+
     fn server_stopping(&self, host: &mut dyn ServerHost, _event: &mut ServerStoppingEvent) {
-        server::server_stopping(host);
+        server::save(host);
     }
 
     fn server_stopped(&self, _host: &mut dyn ServerHost, _event: &mut ServerStoppedEvent) {
         server::clear();
+    }
+
+    fn client_disconnecting(&self, _host: &dyn ClientHost, _: &mut mod_api::ClientDisconnectingEvent) {
         solid::clear();
+        glue::update(None);
+        PENDING_DISMOUNT.store(false, Ordering::Relaxed);
+        SNEAK_DISMOUNT_SENT.store(false, Ordering::Relaxed);
+        *LATEST_INPUT.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = PilotInput::default();
     }
 
     fn player_logged_in(
@@ -102,8 +125,14 @@ impl Hooks for Mod {
         server::player_logged_out(host, event.player);
     }
 
-    fn server_tick(&self, host: &mut dyn ServerHost, event: &mut ServerTickEvent<'_>) {
-        server::server_tick(host, event.phase);
+    fn server_tick(&self, _host: &mut dyn ServerHost, event: &mut mod_api::ServerTickEvent<'_>) {
+        if let mod_api::ServerTickPhase::ServerTickStart { world_running } = event.phase {
+            server::set_world_running(world_running);
+        }
+    }
+
+    fn level_tick_post(&self, host: HostSide<'_>, event: &mut mod_api::LevelTickPostEvent) {
+        if let HostSide::Server(host) = host { server::level_tick(host, event.level); }
     }
 
     fn right_click_block(
@@ -125,6 +154,44 @@ impl Hooks for Mod {
         match host {
             HostSide::Server(server_host) => server::right_click_item(server_host, event),
             HostSide::Client(_) => Flow::Continue,
+        }
+    }
+
+    fn left_click_block(&self, host: &mut dyn ServerHost, event: &mut mod_api::LeftClickBlockEvent) -> Flow {
+        server::remove_glue(host, event.pos)
+    }
+
+    fn standalone_models(
+        &self,
+        _cx: &RegistrationContext,
+        event: &mut mod_api::StandaloneModelsEvent<'_>,
+    ) {
+        render::register_models(event);
+    }
+
+    fn model_baking_completed(
+        &self,
+        host: &mut dyn ClientHost,
+        _event: &mut mod_api::ModelBakingCompletedEvent,
+    ) {
+        render::on_models_baked(host);
+    }
+
+    fn right_click_empty(
+        &self,
+        host: &mut dyn ClientHost,
+        event: &mut mod_api::RightClickEmptyEvent,
+    ) {
+        if event.hand == mod_api::Hand::Main && solid::has_vessels_in(host.dimension()) {
+            let pkt = net::PilotPacket {
+                vessel_id: 0,
+                input: PilotInput::default(),
+                action: net::ACTION_INTERACT_VESSEL,
+            };
+            let _ = host.send_payload_to_server(
+                &PayloadId(net::PAYLOAD_ID.to_owned()),
+                PayloadBytes(pkt.encode()),
+            );
         }
     }
 
@@ -223,6 +290,7 @@ impl Hooks for Mod {
     }
 
     fn client_tick_post(&self, host: &mut dyn ClientHost, _event: &mut ClientTickPostEvent) {
+        glue::tick(host);
         let Some(vid) = solid::local_pilot_vessel_id() else {
             PENDING_DISMOUNT.store(false, Ordering::Relaxed);
             return;
@@ -259,7 +327,8 @@ impl Hooks for Mod {
         host: &dyn ClientHost,
         event: &mut SubmitCustomGeometryEvent<'_>,
     ) {
-        render::submit_custom_geometry(host, event);
+        glue::draw(host, event);
+        render::draw_animated_parts(host, event);
     }
 
     fn render_gui_post(&self, host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {

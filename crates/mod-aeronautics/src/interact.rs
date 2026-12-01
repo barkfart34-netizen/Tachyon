@@ -1,0 +1,181 @@
+//! Raycast and direct right-click interaction with blocks on active 6-DOF vessels.
+
+use aeronautics_physics::math::{Pos, Vec3, v_add, v_scale, v_sub};
+use aeronautics_physics::{RigidContraption, TireKind, is_seat};
+use create_kinetics::rules::nixie_tube::look_vector;
+use mod_api::{PlayerRef, ServerHost};
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct VesselHit {
+    pub vessel_id: u64,
+    pub block_index: usize,
+    pub local: Pos,
+    pub block_id: String,
+    pub distance: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum VesselInteraction {
+    TogglePilot { vessel_id: u64, seat: Pos },
+    CycleBurner { vessel_id: u64 },
+    MountTire { vessel_id: u64, block_index: usize, tire: TireKind },
+    Disassemble { vessel_id: u64 },
+}
+
+fn ray_aabb(origin: Vec3, dir: Vec3, max_t: f64, box_min: Vec3, box_max: Vec3) -> Option<f64> {
+    let mut t_min = 0.0_f64;
+    let mut t_max = max_t;
+    for i in 0..3 {
+        if dir[i].abs() < 1e-12 {
+            if origin[i] < box_min[i] || origin[i] > box_max[i] {
+                return None;
+            }
+        } else {
+            let inv = 1.0 / dir[i];
+            let t1 = (box_min[i] - origin[i]) * inv;
+            let t2 = (box_max[i] - origin[i]) * inv;
+            t_min = t_min.max(t1.min(t2));
+            t_max = t_max.min(t1.max(t2));
+            if t_min > t_max {
+                return None;
+            }
+        }
+    }
+    (t_min >= 0.0 && t_min <= max_t).then_some(t_min)
+}
+
+/// Intersects a world-space ray `(eye, eye + dir * max_dist)` against every block box of `vessels`.
+pub(crate) fn raycast_vessel_blocks(
+    vessels: &[(u64, &RigidContraption)],
+    eye: Vec3,
+    dir: Vec3,
+    max_dist: f64,
+) -> Option<VesselHit> {
+    if max_dist <= 0.0 || !max_dist.is_finite() {
+        return None;
+    }
+    let far = v_add(eye, v_scale(dir, max_dist));
+    let mut best: Option<VesselHit> = None;
+    for &(vessel_id, body) in vessels {
+        let local_eye = body.world_to_local(eye);
+        let local_far = body.world_to_local(far);
+        let local_dir = v_sub(local_far, local_eye);
+        for (block_index, cell) in body.blocks.iter().enumerate() {
+            let boxes = cell
+                .shape
+                .as_deref()
+                .unwrap_or(&[[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]);
+            for b in boxes {
+                let bmin = [0, 1, 2].map(|i| f64::from(cell.local[i]) + f64::from(b[i]));
+                let bmax = [0, 1, 2].map(|i| f64::from(cell.local[i]) + f64::from(b[i + 3]));
+                if let Some(frac) = ray_aabb(local_eye, local_dir, 1.0, bmin, bmax) {
+                    let distance = frac * max_dist;
+                    if best.as_ref().is_none_or(|b| distance < b.distance) {
+                        best = Some(VesselHit {
+                            vessel_id,
+                            block_index,
+                            local: cell.local,
+                            block_id: cell.id.clone(),
+                            distance,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    best
+}
+
+pub(crate) fn classify_hit(
+    hit: &VesselHit,
+    held_id: &str,
+    sneaking: bool,
+) -> Option<VesselInteraction> {
+    if hit.block_id == "simulated:physics_assembler"
+        || (sneaking
+            && (held_id == "simulated:creative_physics_staff" || held_id == "create:wrench"))
+    {
+        return Some(VesselInteraction::Disassemble {
+            vessel_id: hit.vessel_id,
+        });
+    }
+    if hit.block_id == "offroad:wheel_mount"
+        && let Some(tire) = TireKind::from_item_id(held_id)
+    {
+        return Some(VesselInteraction::MountTire {
+            vessel_id: hit.vessel_id,
+            block_index: hit.block_index,
+            tire,
+        });
+    }
+    if hit.block_id == "aeronautics:adjustable_burner" {
+        return Some(VesselInteraction::CycleBurner {
+            vessel_id: hit.vessel_id,
+        });
+    }
+    if is_seat(&hit.block_id) || hit.block_id == "simulated:steering_wheel" {
+        return Some(VesselInteraction::TogglePilot {
+            vessel_id: hit.vessel_id,
+            seat: hit.local,
+        });
+    }
+    None
+}
+
+pub(crate) fn player_eye_and_look(host: &dyn ServerHost, player: PlayerRef) -> Option<(Vec3, Vec3)> {
+    let entity = player.entity();
+    let pos = entity.position(host)?;
+    let eye_h = entity.eye_height(host).unwrap_or(1.62);
+    let [yaw, pitch] = entity.rotation(host).unwrap_or([0.0; 2]);
+    let eye = [pos[0], pos[1] + eye_h, pos[2]];
+    Some((eye, look_vector(yaw, pitch)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aeronautics_physics::{BlockCell, Facing, quat_from_euler};
+
+    #[test]
+    fn raycast_hits_rotated_vessel_seat_and_respects_max_distance() {
+        let blocks = vec![
+            BlockCell::new([0, 0, 0], "minecraft:oak_planks", Facing::North),
+            BlockCell::new([2, 0, 0], "create:red_seat", Facing::North),
+        ];
+        let mut body = RigidContraption::from_blocks(7, [10.0, 64.0, 10.0], blocks);
+        // Rotate 90 degrees CCW around Y so local +X rotates to -Z.
+        body.orientation = quat_from_euler(std::f64::consts::FRAC_PI_2, 0.0, 0.0);
+        let seat_world = body.local_to_world([2.5, 0.5, 0.5]);
+        let eye = [seat_world[0] - 3.0, seat_world[1], seat_world[2]];
+        let dir = [1.0, 0.0, 0.0];
+
+        let hit = raycast_vessel_blocks(&[(7, &body)], eye, dir, 5.0).expect("must hit seat");
+        assert_eq!(hit.vessel_id, 7);
+        assert_eq!(hit.local, [2, 0, 0]);
+        assert_eq!(hit.block_id, "create:red_seat");
+        assert!((hit.distance - 2.5).abs() < 0.05);
+
+        assert!(raycast_vessel_blocks(&[(7, &body)], eye, dir, 2.0).is_none());
+    }
+
+    #[test]
+    fn raycast_distinguishes_front_block_from_back_block() {
+        let blocks = vec![
+            BlockCell::new([0, 0, 0], "aeronautics:adjustable_burner", Facing::North),
+            BlockCell::new([0, 0, 1], "simulated:steering_wheel", Facing::North),
+        ];
+        let body = RigidContraption::from_blocks(3, [0.0, 70.0, 0.0], blocks);
+        let eye = [0.5, 70.5, -2.0];
+        let dir = [0.0, 0.0, 1.0];
+        let hit = raycast_vessel_blocks(&[(3, &body)], eye, dir, 6.0).expect("must hit front");
+        assert_eq!(hit.local, [0, 0, 0]);
+        assert_eq!(hit.block_id, "aeronautics:adjustable_burner");
+
+        let from_back = [0.5, 70.5, 4.0];
+        let back_dir = [0.0, 0.0, -1.0];
+        let back_hit =
+            raycast_vessel_blocks(&[(3, &body)], from_back, back_dir, 6.0).expect("must hit back");
+        assert_eq!(back_hit.local, [0, 0, 1]);
+        assert_eq!(back_hit.block_id, "simulated:steering_wheel");
+    }
+}

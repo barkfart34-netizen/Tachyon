@@ -2,26 +2,33 @@
 
 use aeronautics_physics::{
     BlockCell, BlockRole, Facing, PilotInput, Pos, Quat, RigidContraption, StepTelemetry, TireKind,
-    Vec3, catalog,
+    Vec3, WheelVisualState, catalog,
 };
 
 pub const PAYLOAD_ID: &str = "tachyon_aeronautics:net";
+const STATE_RECORD: u32 = 1 << 31;
+const EXTRA_VESSEL_ANIM: u32 = u32::MAX;
 
 pub const ACTION_CONTROL: u8 = 0;
 pub const ACTION_DISASSEMBLE: u8 = 1;
 pub const ACTION_TOGGLE_PILOT: u8 = 2;
 pub const ACTION_BURNER_UP: u8 = 3;
 pub const ACTION_BURNER_DOWN: u8 = 4;
+pub const ACTION_GLUE_VIEW: u8 = 5;
+pub const ACTION_INTERACT_VESSEL: u8 = 6;
 
 /// Compact block descriptor sent in vessel snapshots for 6-DOF client rendering & solid deck collision.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderBlock {
     pub local: Pos,
     pub block_id: String,
+    /// Captured registry state for blocks with properties, e.g. a top slab.
+    pub state: Option<String>,
     pub role_code: u8,
     pub facing: Facing,
     pub rgb: u32,
     pub tire: Option<TireKind>,
+    pub shape: Option<Vec<[f32; 6]>>,
 }
 
 /// Client -> Server pilot input & action frame.
@@ -45,6 +52,9 @@ pub struct VesselSnapshot {
     pub engine_rpm: f32,
     pub burner_heat: u8,
     pub pilot_uuid: Option<u128>,
+    pub pilot_seat: Option<Pos>,
+    pub propeller_angle: f32,
+    pub wheel_visuals: Vec<WheelVisualState>,
     pub telemetry: StepTelemetry,
     pub blocks: Vec<RenderBlock>,
 }
@@ -54,6 +64,7 @@ pub enum ServerMsg {
     Snapshot(VesselSnapshot),
     Remove(u64),
     SetLocalPilot(u64),
+    Glue(crate::glue::GlueView),
 }
 
 pub fn encode_role(role: BlockRole) -> u8 {
@@ -202,10 +213,12 @@ pub fn render_blocks_from(cells: &[BlockCell]) -> Vec<RenderBlock> {
             RenderBlock {
                 local: cell.local,
                 block_id: cell.id.clone(),
+                state: None,
                 role_code: encode_role(role),
                 facing: cell.facing,
                 rgb: block_rgb(&cell.id, role),
                 tire: cell.tire,
+                shape: cell.shape.clone(),
             }
         })
         .collect()
@@ -228,6 +241,9 @@ pub fn snapshot_from(
         engine_rpm: vessel.engine_rpm,
         burner_heat: vessel.burner_heat,
         pilot_uuid,
+        pilot_seat: None,
+        propeller_angle: vessel.propeller_angle,
+        wheel_visuals: vessel.wheel_visuals.clone(),
         telemetry,
         blocks: render_blocks_from(&vessel.blocks),
     }
@@ -253,7 +269,8 @@ impl PilotPacket {
         }
         let vessel_id = u64::from_le_bytes(data[0..8].try_into().ok()?);
         let f = |i: usize| -> Option<f32> {
-            Some(f32::from_le_bytes(data[i..i + 4].try_into().ok()?))
+            let value = f32::from_le_bytes(data[i..i + 4].try_into().ok()?);
+            value.is_finite().then_some(value)
         };
         let input = PilotInput {
             throttle: f(8)?,
@@ -320,6 +337,10 @@ impl ServerMsg {
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
         match self {
+            ServerMsg::Glue(view) => {
+                out.push(3);
+                serde_json::to_writer(&mut out, view).expect("serializable glue coordinates");
+            }
             ServerMsg::Remove(id) => {
                 out.push(0);
                 out.extend_from_slice(&id.to_le_bytes());
@@ -376,6 +397,43 @@ impl ServerMsg {
                     out.extend_from_slice(&b.rgb.to_le_bytes());
                     out.push(tire_to_byte(b.tire));
                 }
+                // Older clients stop after the block list. Each extra record has an
+                // index and length: boxes by default, a UTF-8 state when flagged.
+                for (i, b) in s.blocks.iter().take(count as usize).enumerate() {
+                    if let Some(state) = &b.state {
+                        out.extend_from_slice(&((i as u32) | STATE_RECORD).to_le_bytes());
+                        out.extend_from_slice(&(state.len() as u32).to_le_bytes());
+                        out.extend_from_slice(state.as_bytes());
+                    }
+                    if let Some(boxes) = &b.shape {
+                        out.extend_from_slice(&(i as u32).to_le_bytes());
+                        out.extend_from_slice(&(boxes.len() as u32).to_le_bytes());
+                        for coords in boxes { for n in coords { out.extend_from_slice(&n.to_le_bytes()); } }
+                    }
+                }
+                out.extend_from_slice(&EXTRA_VESSEL_ANIM.to_le_bytes());
+                out.extend_from_slice(&s.propeller_angle.to_le_bytes());
+                match s.pilot_seat {
+                    Some(seat) => {
+                        out.push(1);
+                        for c in seat {
+                            out.extend_from_slice(&c.to_le_bytes());
+                        }
+                    }
+                    None => out.push(0),
+                }
+                let wheel_count = s.wheel_visuals.len().min(512) as u32;
+                out.extend_from_slice(&wheel_count.to_le_bytes());
+                for w in s.wheel_visuals.iter().take(wheel_count as usize) {
+                    for c in w.local {
+                        out.extend_from_slice(&c.to_le_bytes());
+                    }
+                    out.extend_from_slice(&w.compression.to_le_bytes());
+                    out.extend_from_slice(&w.rest_length.to_le_bytes());
+                    out.extend_from_slice(&w.steer_rad.to_le_bytes());
+                    out.extend_from_slice(&w.spin_rad.to_le_bytes());
+                    out.push(u8::from(w.grounded));
+                }
             }
         }
         out
@@ -384,6 +442,7 @@ impl ServerMsg {
     pub fn decode(data: &[u8]) -> Option<Self> {
         let mut r = Reader(data);
         match r.u8()? {
+            3 if r.0.len() <= 16384 => Some(ServerMsg::Glue(serde_json::from_slice(r.0).ok()?)),
             0 => Some(ServerMsg::Remove(r.u64()?)),
             2 => Some(ServerMsg::SetLocalPilot(r.u64()?)),
             1 => {
@@ -409,7 +468,8 @@ impl ServerMsg {
                     roll_deg: r.f64()?,
                     grounded: r.u8()? != 0,
                 };
-                let count = (r.u32()? as usize).min(4096);
+                let count = r.u32()? as usize;
+                if count > 4096 { return None; }
                 let mut blocks = Vec::with_capacity(count);
                 for _ in 0..count {
                     let local = [r.i32()?, r.i32()?, r.i32()?];
@@ -422,11 +482,68 @@ impl ServerMsg {
                     blocks.push(RenderBlock {
                         local,
                         block_id,
+                        state: None,
                         role_code,
                         facing,
                         rgb,
                         tire,
+                        shape: None,
                     });
+                }
+                let mut propeller_angle = 0.0_f32;
+                let mut pilot_seat = None;
+                let mut wheel_visuals = Vec::new();
+                while !r.0.is_empty() {
+                    let record = r.u32()?;
+                    if record == EXTRA_VESSEL_ANIM {
+                        propeller_angle = r.f32()?;
+                        if !propeller_angle.is_finite() { return None; }
+                        pilot_seat = if r.u8()? != 0 {
+                            Some([r.i32()?, r.i32()?, r.i32()?])
+                        } else {
+                            None
+                        };
+                        let wheel_count = (r.u32()? as usize).min(512);
+                        wheel_visuals.reserve(wheel_count);
+                        for _ in 0..wheel_count {
+                            let local = [r.i32()?, r.i32()?, r.i32()?];
+                            let compression = r.f32()?;
+                            let rest_length = r.f32()?;
+                            let steer_rad = r.f32()?;
+                            let spin_rad = r.f32()?;
+                            let grounded = r.u8()? != 0;
+                            if ![compression, rest_length, steer_rad, spin_rad]
+                                .iter()
+                                .all(|v| v.is_finite())
+                            {
+                                return None;
+                            }
+                            wheel_visuals.push(WheelVisualState {
+                                local,
+                                compression,
+                                rest_length,
+                                steer_rad,
+                                spin_rad,
+                                grounded,
+                            });
+                        }
+                        continue;
+                    }
+                    let block = blocks.get_mut((record & !STATE_RECORD) as usize)?;
+                    let n = r.u32()? as usize;
+                    if record & STATE_RECORD != 0 {
+                        if block.state.is_some() { return None; }
+                        block.state = Some(std::str::from_utf8(r.take(n)?).ok()?.to_owned());
+                        continue;
+                    }
+                    if n > r.0.len()/24 || block.shape.is_some() { return None; }
+                    let mut boxes = Vec::with_capacity(n);
+                    for _ in 0..n {
+                        let b = [r.f32()?,r.f32()?,r.f32()?,r.f32()?,r.f32()?,r.f32()?];
+                        if !b.iter().all(|v| v.is_finite()) || !(0..3).all(|i| b[i] < b[i+3]) { return None; }
+                        boxes.push(b);
+                    }
+                    block.shape = Some(boxes);
                 }
                 Some(ServerMsg::Snapshot(VesselSnapshot {
                     id,
@@ -439,6 +556,9 @@ impl ServerMsg {
                     engine_rpm,
                     burner_heat,
                     pilot_uuid,
+                    pilot_seat,
+                    propeller_angle,
+                    wheel_visuals,
                     telemetry,
                     blocks,
                 }))
@@ -483,6 +603,16 @@ mod tests {
             engine_rpm: 96.0,
             burner_heat: 10,
             pilot_uuid: Some(0x1234_5678_9ABC_DEF0_1111_2222_3333_4444),
+            pilot_seat: Some([0, 1, 0]),
+            propeller_angle: 1.75,
+            wheel_visuals: vec![WheelVisualState {
+                local: [1, 0, -2],
+                compression: 0.25,
+                rest_length: 1.3,
+                steer_rad: 0.3,
+                spin_rad: 2.1,
+                grounded: true,
+            }],
             telemetry: StepTelemetry {
                 altitude: 72.75,
                 speed_mps: 1.4,
@@ -497,10 +627,12 @@ mod tests {
             blocks: vec![RenderBlock {
                 local: [0, 0, 0],
                 block_id: "simulated:steering_wheel".into(),
+                state: Some("simulated:steering_wheel[facing=north]".into()),
                 role_code: encode_role(BlockRole::Helm),
                 facing: Facing::North,
                 rgb: 0xD8_A840,
                 tire: Some(TireKind::Standard),
+                shape: Some(vec![[0.,0.,0.,1.,0.5,1.]]),
             }],
         };
         let decoded = ServerMsg::decode(&ServerMsg::Snapshot(snap.clone()).encode())

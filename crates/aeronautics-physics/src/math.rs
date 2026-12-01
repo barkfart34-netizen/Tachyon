@@ -13,7 +13,7 @@ pub const IDENTITY_QUAT: Quat = [1.0, 0.0, 0.0, 0.0];
 pub const GRAVITY: f64 = 9.81;
 
 /// Cardinal / vertical block orientation matching Minecraft/Horizon facings.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Facing {
     #[default]
     North,

@@ -35,6 +35,17 @@ pub fn assemble_from_world(
     max_blocks: usize,
     read_block: impl Fn(Pos) -> Option<WorldBlockSample>,
 ) -> Result<RigidContraption, AssemblyError> {
+    assemble_connected(id, origin, max_blocks, read_block, |_, _| true)
+}
+
+/// Follow only connections supplied by the assembler (e.g. glue shared by the two cells).
+pub fn assemble_connected(
+    id: u64,
+    origin: Pos,
+    max_blocks: usize,
+    read_block: impl Fn(Pos) -> Option<WorldBlockSample>,
+    connected: impl Fn(Pos, Pos) -> bool,
+) -> Result<RigidContraption, AssemblyError> {
     let limit = max_blocks.max(1);
     let Some(root) = read_block(origin) else {
         return Err(AssemblyError::Empty);
@@ -47,19 +58,13 @@ pub fn assemble_from_world(
     }
 
     let mut visited: HashSet<Pos> = HashSet::new();
-    let mut queue: VecDeque<Pos> = VecDeque::new();
+    let mut queue = VecDeque::new();
     let mut cells: Vec<BlockCell> = Vec::new();
 
     visited.insert(origin);
-    queue.push_back(origin);
+    queue.push_back((origin, root));
 
-    while let Some(pos) = queue.pop_front() {
-        let Some(sample) = read_block(pos) else {
-            continue;
-        };
-        if catalog::is_unmovable(&sample.id) {
-            continue;
-        }
+    while let Some((pos, sample)) = queue.pop_front() {
         if cells.len() >= limit {
             return Err(AssemblyError::TooLarge { limit });
         }
@@ -76,6 +81,7 @@ pub fn assemble_from_world(
             powered: sample.powered,
             heat: sample.heat,
             tire: sample.tire,
+            shape: None,
         });
 
         for delta in [
@@ -87,14 +93,14 @@ pub fn assemble_from_world(
             [0, 0, -1],
         ] {
             let np = [pos[0] + delta[0], pos[1] + delta[1], pos[2] + delta[2]];
-            if visited.contains(&np) {
+            if visited.contains(&np) || !connected(pos, np) {
                 continue;
             }
             if let Some(next_sample) = read_block(np)
                 && !catalog::is_unmovable(&next_sample.id)
             {
                 visited.insert(np);
-                queue.push_back(np);
+                queue.push_back((np, next_sample));
             }
         }
     }

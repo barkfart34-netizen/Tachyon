@@ -6,8 +6,10 @@ pub mod assembly;
 pub mod body;
 pub mod buoyancy;
 pub mod catalog;
+pub mod contact;
 pub mod mass;
 pub mod math;
+pub mod rapier_world;
 pub mod sensors;
 pub mod wheels;
 
@@ -25,11 +27,12 @@ pub use math::{
     quat_integrate_omega, quat_mul, quat_normalize, quat_rotate, quat_rotate_inv, quat_slerp,
     quat_to_yaw_pitch_roll,
 };
+pub use rapier_world::{RapierScene, step_vessels};
 pub use sensors::{
     altitude_sensor_signal, burner_state_for_heat, burner_variant_for_heat,
     velocity_sensor_signal,
 };
-pub use wheels::{WheelSummary, step_wheels};
+pub use wheels::{WheelSummary, WheelVisualState, step_wheels};
 
 #[cfg(test)]
 mod tests {
@@ -195,6 +198,28 @@ mod tests {
     }
 
     #[test]
+    fn wheel_visuals_track_compression_steer_and_spin() {
+        let mut rover = make_offroad_rover();
+        let flat_ground = |p: Pos| p[1] <= 63;
+        for _ in 0..20 {
+            rover.step(0.05, PilotInput::default(), flat_ground);
+        }
+        assert_eq!(rover.wheel_visuals.len(), 4);
+        assert!(rover.wheel_visuals.iter().all(|w| w.grounded && w.compression > 0.0));
+        let spin_before = rover.wheel_visuals[0].spin_rad;
+        rover.step(0.05, PilotInput { throttle: 1.0, yaw: 1.0, ..Default::default() }, flat_ground);
+        let front = rover.wheel_visuals.iter().find(|w| w.local[2] == -2).unwrap();
+        let rear = rover.wheel_visuals.iter().find(|w| w.local[2] == 2).unwrap();
+        assert!(front.steer_rad > 0.1);
+        assert_eq!(rear.steer_rad, 0.0);
+        // Step several ticks so velocity builds up and rotates the wheels.
+        for _ in 0..10 {
+            rover.step(0.05, PilotInput { throttle: 1.0, ..Default::default() }, flat_ground);
+        }
+        assert!((rover.wheel_visuals[0].spin_rad - spin_before).abs() > 0.01);
+    }
+
+    #[test]
     fn hull_world_collision_prevents_floor_penetration() {
         let blocks = vec![BlockCell::new([0, 0, 0], "minecraft:stone", Facing::North)];
         let mut drop = RigidContraption::from_blocks(5, [0.0, 66.0, 0.0], blocks);
@@ -204,6 +229,51 @@ mod tests {
         }
         assert!(drop.grounded);
         assert!(drop.position[1] >= 63.99, "must not sink below floor y=64, got {}", drop.position[1]);
+    }
+
+    #[test]
+    fn rotated_wheel_contacts_ground_only_under_its_hub() {
+        let mut wheel = BlockCell::new([4, 0, 2], "offroad:wheel_mount", Facing::East);
+        wheel.tire = Some(TireKind::Standard);
+        let mut rover = RigidContraption::from_blocks(12, [13., 64., -9.], vec![wheel, BlockCell::new([2,0,2], "minecraft:iron_block", Facing::North)]);
+        for degrees in [45.0_f64, 90., 180.] {
+            rover.orientation = quat_from_euler(degrees.to_radians(), 0., 0.);
+            let hub = rover.local_to_world([4.5, 0.5, 2.5]);
+            let support = |p: Vec3| p[1] < 64. && (p[0]-hub[0]).abs() < 0.1 && (p[2]-hub[2]).abs() < 0.1;
+            let contact = step_wheels(rover.position, [0.;3], rover.orientation, [0.;3], &rover.mass, &rover.blocks, PilotInput::default(), &support);
+            assert_eq!(contact.grounded_wheels, 1, "{degrees} degrees");
+        }
+    }
+
+    #[test]
+    fn suspension_meets_the_fence_top_and_misses_the_space_beside_it() {
+        let mut mount = BlockCell::new([0; 3], "offroad:wheel_mount", Facing::North);
+        mount.tire = Some(TireKind::Standard);
+        for (x, supported) in [(0.0, true), (0.4, false)] {
+            let mut rover = RigidContraption::from_blocks(1, [x, 2.1, 0.0], vec![mount.clone()]);
+            let tick = rover.step_with_shapes(0.05, PilotInput::default(), |pos| -> &[[f64; 6]] {
+                if pos == [0; 3] { &[[0.375, 0., 0.375, 0.625, 1.5, 0.625]] } else { &[] }
+            });
+            assert_eq!(tick.grounded, supported, "wheel over x={}", x + 0.5);
+        }
+    }
+
+    #[test]
+    fn horizontal_impact_stops_at_a_one_block_wall() {
+        for speed in [12., 45.] {
+            let mut hull = RigidContraption::from_blocks(1, [0., 70., 0.], vec![BlockCell::new([0;3], "minecraft:stone", Facing::North)]);
+            hull.velocity[0] = speed;
+            let mut nearest = 0.0_f64;
+            for _ in 0..18 {
+                hull.step(0.05, PilotInput::default(), |[x,_,_]| x == 3);
+                for x in [0.,1.] { for y in [0.,1.] { for z in [0.,1.] {
+                    let corner = hull.local_to_world([x,y,z]);
+                    nearest = nearest.max(corner[0]);
+                    assert!(corner[0] <= 3.00001, "hull penetrated the wall: {corner:?}");
+                }}}
+            }
+            assert!(nearest >= 2.99, "hull at {speed} blocks/s never reached the wall: {nearest}");
+        }
     }
 
     #[test]
@@ -239,7 +309,13 @@ mod tests {
         ship.orientation = quat_from_euler(-std::f64::consts::FRAC_PI_2, 0.0, 0.0);
         let snapped = ship.snap_disassembly();
         assert_eq!(snapped.len(), 2);
-        let (_, prop_cell, steps) = snapped.iter().find(|(_, c, _)| c.id == "aeronautics:propeller_bearing").unwrap();
+        let (prop_pos, prop_cell, steps) = snapped.iter().find(|(_, c, _)| c.id == "aeronautics:propeller_bearing").unwrap();
+        let hull_pos = snapped[0].0;
+        assert_eq!(*prop_pos, [hull_pos[0]+1, hull_pos[1], hull_pos[2]]);
+        for (pos, cell, _) in &snapped {
+            let in_flight = ship.local_to_world(cell.local.map(|v| f64::from(v) + 0.5));
+            assert_eq!(*pos, in_flight.map(|v| v.floor() as i32));
+        }
         assert_eq!(*steps, 1);
         assert_eq!(prop_cell.facing, Facing::East);
     }

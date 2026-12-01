@@ -1,0 +1,114 @@
+//! Server-side throttled particles and sounds for active Aeronautics vessels.
+
+use std::sync::OnceLock;
+
+use aeronautics_physics::math::v_len;
+use aeronautics_physics::{BlockRole, RigidContraption, catalog};
+use mod_api::{LevelRef, ParticleKey, ParticleOptions, Registrar, ServerHost, SoundSource};
+
+static FLAME: OnceLock<ParticleKey> = OnceLock::new();
+static SOUL_FLAME: OnceLock<ParticleKey> = OnceLock::new();
+static SMOKE: OnceLock<ParticleKey> = OnceLock::new();
+static CLOUD: OnceLock<ParticleKey> = OnceLock::new();
+
+pub(crate) fn register(r: &mut dyn Registrar) {
+    let _ = FLAME.set(r.particle_key("minecraft:flame"));
+    let _ = SOUL_FLAME.set(r.particle_key("minecraft:soul_fire_flame"));
+    let _ = SMOKE.set(r.particle_key("minecraft:smoke"));
+    let _ = CLOUD.set(r.particle_key("minecraft:cloud"));
+}
+
+/// Emits throttled flames, propeller wash, wheel dust, and ambient burner crackles.
+pub(crate) fn tick_vessel_fx(
+    host: &mut dyn ServerHost,
+    level: LevelRef,
+    body: &RigidContraption,
+    tick: u64,
+) {
+    if (tick + body.id) % 4 != 0 {
+        return;
+    }
+
+    let mut burner_count = 0_usize;
+    let mut prop_count = 0_usize;
+    for cell in &body.blocks {
+        let role = catalog::classify(&cell.id).role;
+        match role {
+            BlockRole::Burner if body.burner_heat > 0 && burner_count < 6 => {
+                burner_count += 1;
+                let world = body.local_to_world([
+                    f64::from(cell.local[0]) + 0.5,
+                    f64::from(cell.local[1]) + 0.9,
+                    f64::from(cell.local[2]) + 0.5,
+                ]);
+                let flame_key = if body.burner_heat >= 11 {
+                    SOUL_FLAME.get().or_else(|| FLAME.get())
+                } else {
+                    FLAME.get()
+                };
+                if let Some(&key) = flame_key {
+                    let opts = ParticleOptions::simple(key);
+                    level.send_particles(host, &opts, None, world, [0.18, 0.12, 0.18], 0.02, 2);
+                }
+                if let Some(&smoke_key) = SMOKE.get() {
+                    let opts = ParticleOptions::simple(smoke_key);
+                    level.send_particles(
+                        host,
+                        &opts,
+                        None,
+                        [world[0], world[1] + 0.15, world[2]],
+                        [0.15, 0.1, 0.15],
+                        0.03,
+                        1,
+                    );
+                }
+                if burner_count == 1 && (tick + body.id) % 24 == 0 {
+                    level.play_sound(
+                        host,
+                        "minecraft:block.campfire.crackle",
+                        world,
+                        SoundSource::Blocks,
+                        0.45,
+                        if body.burner_heat >= 11 { 1.25 } else { 0.95 },
+                    );
+                }
+            }
+            BlockRole::Propeller | BlockRole::GyroPropeller
+                if body.engine_rpm.abs() > 12.0 && prop_count < 4 =>
+            {
+                prop_count += 1;
+                if let Some(&cloud_key) = CLOUD.get() {
+                    let back = cell.facing.unit();
+                    let world = body.local_to_world([
+                        f64::from(cell.local[0]) + 0.5 - back[0] * 0.85,
+                        f64::from(cell.local[1]) + 0.5 - back[1] * 0.85,
+                        f64::from(cell.local[2]) + 0.5 - back[2] * 0.85,
+                    ]);
+                    let opts = ParticleOptions::simple(cloud_key);
+                    level.send_particles(host, &opts, None, world, [0.15, 0.15, 0.15], 0.01, 1);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if v_len(body.velocity) > 2.0 {
+        let mut wheel_count = 0_usize;
+        for wv in &body.wheel_visuals {
+            if !wv.grounded || wheel_count >= 4 {
+                continue;
+            }
+            wheel_count += 1;
+            if let Some(&smoke_key) = SMOKE.get() {
+                let drop = f64::from(wv.rest_length - wv.compression);
+                let world = body.local_to_world([
+                    f64::from(wv.local[0]) + 0.5,
+                    f64::from(wv.local[1]) + 0.5 - drop,
+                    f64::from(wv.local[2]) + 0.5,
+                ]);
+                let opts = ParticleOptions::simple(smoke_key);
+                level.send_particles(host, &opts, None, world, [0.18, 0.05, 0.18], 0.01, 1);
+            }
+        }
+    }
+}

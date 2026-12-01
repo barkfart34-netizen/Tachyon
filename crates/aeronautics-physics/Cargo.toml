@@ -7,6 +7,8 @@ rust-version.workspace = true
 description = "Pure-Rust 6-DOF rigid-body physics, buoyancy, aerodynamics, propulsion and offroad wheels for Create Aeronautics in Tachyon"
 
 [dependencies]
+rapier3d-f64 = "0.36"
+serde = { version = "1", features = ["derive"] }
 
 [lints]
 workspace = true

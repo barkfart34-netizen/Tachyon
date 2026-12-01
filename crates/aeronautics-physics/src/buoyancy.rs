@@ -11,7 +11,7 @@ const HORIZONTAL_RADIUS: i32 = 6;
 const VERTICAL_REACH: i32 = 12;
 
 /// An enclosed/domed hot-air envelope pocket heated by a burner below it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BalloonPocket {
     pub volume: u32,
     pub center_local: Vec3,

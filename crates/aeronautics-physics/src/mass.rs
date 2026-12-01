@@ -4,7 +4,7 @@ use crate::catalog::{self, TireKind};
 use crate::math::{Facing, Pos, Vec3};
 
 /// A single block cell belonging to an assembled 6-DOF contraption.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BlockCell {
     pub local: Pos,
     pub id: String,
@@ -14,6 +14,10 @@ pub struct BlockCell {
     pub heat: u8,
     /// Mounted tire on `offroad:wheel_mount` or `offroad:borehead_bearing`.
     pub tire: Option<TireKind>,
+    /// Local collision boxes of the captured state. None is the common full cube;
+    /// an explicitly empty list is a non-colliding state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<Vec<[f32; 6]>>,
 }
 
 impl BlockCell {
@@ -26,12 +30,13 @@ impl BlockCell {
             powered: false,
             heat: 0,
             tire: None,
+            shape: None,
         }
     }
 }
 
 /// Aggregate rigid-body mass distribution computed via the parallel-axis theorem.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MassProperties {
     pub total_mass: f64,
     pub center_of_mass: Vec3,

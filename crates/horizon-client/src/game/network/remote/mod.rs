@@ -7483,7 +7483,14 @@ impl Game<'_> {
             self.particles.add(&options, p, v);
         }
     }
-    fn mod_create_local_player_solid(&mut self) {
+    fn modded_local_player_solid(&mut self) {
+        let dimension = self.remote.as_ref().map(|r| r.level.as_str())
+            .filter(|d| !d.is_empty()).unwrap_or_else(|| self.dim.id());
+        let create = crate::tachyon_native_mods::create_active();
+        let aeronautics = mod_aeronautics::solid::has_vessels_in(dimension);
+        if !create && !aeronautics {
+            return;
+        }
         let entities = self.player_entity_collisions();
         let Some(player) = self.player.as_mut() else {
             return;
@@ -7516,7 +7523,7 @@ impl Game<'_> {
                 tag_items: None,
                 block_registries: None,
             };
-            mod_create::solid::client::local_player_pass(&mut view, &mut |motion, bb| {
+            let mut collide = |motion: [f64; 3], bb: [[f64; 3]; 2]| {
                 world.player.position = Vec3::new(
                     (bb[0][0] + bb[1][0]) / 2.0,
                     bb[0][1],
@@ -7528,33 +7535,12 @@ impl Game<'_> {
                         .unwrap_or(wanted);
                 world.player.position = own;
                 [allowed.x, allowed.y, allowed.z]
-            })
+            };
+            let create_changed = create && mod_create::solid::client::local_player_pass(&mut view, &mut collide);
+            let aero_changed = aeronautics && mod_aeronautics::solid::local_player_pass_in(dimension, &mut view, &mut collide);
+            create_changed || aero_changed
         };
         if changed {
-            player.position = Vec3::new(view.position[0], view.position[1], view.position[2]);
-            player.velocity = Vec3::new(view.velocity[0], view.velocity[1], view.velocity[2]);
-            player.ground.on_ground = view.on_ground;
-            player.fall_distance = view.fall_distance;
-        }
-    }
-    fn mod_aeronautics_local_player_solid(&mut self) {
-        let Some(player) = self.player.as_mut() else {
-            return;
-        };
-        if !player.client_side || player.spectator {
-            return;
-        }
-        let mut view = mod_aeronautics::solid::LocalPlayer {
-            position: [player.position.x, player.position.y, player.position.z],
-            velocity: [player.velocity.x, player.velocity.y, player.velocity.z],
-            width: f64::from(player.dimensions.width),
-            height: f64::from(player.dimensions.height),
-            max_up_step: 0.6,
-            on_ground: player.ground.on_ground,
-            fall_distance: player.fall_distance,
-            passenger: player.is_passenger,
-        };
-        if mod_aeronautics::solid::local_player_pass(&mut view) {
             player.position = Vec3::new(view.position[0], view.position[1], view.position[2]);
             player.velocity = Vec3::new(view.velocity[0], view.velocity[1], view.velocity[2]);
             player.ground.on_ground = view.on_ground;
@@ -7567,10 +7553,7 @@ impl Game<'_> {
     /// vehicle and sprint, or `sendPosition`'s sprint and move. The held slot is not sent here:
     /// `MultiPlayerGameMode.tick` sends it at the start of the next tick (`remote_handle_input`).
     fn remote_send_state(&mut self, input: u8) {
-        if crate::tachyon_native_mods::create_active() {
-            self.mod_create_local_player_solid();
-        }
-        self.mod_aeronautics_local_player_solid();
+        self.modded_local_player_solid();
         let Some(p) = self.player.as_ref() else {
             return;
         };

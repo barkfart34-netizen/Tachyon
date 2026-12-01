@@ -1,0 +1,13 @@
+{
+  "tachyon_aeronautics.transfer.unloaded": "Kapal atau lokasi pendaratan berada di luar area dunia yang dimuat.",
+  "tachyon_aeronautics.transfer.cargo": "Data blok atau muatannya tidak dapat dipindahkan.",
+  "tachyon_aeronautics.transfer.state": "Status salah satu blok kapal tidak tersedia.",
+  "tachyon_aeronautics.transfer.write": "Sebagian blok kapal tidak bisa dipindahkan. Pemindahan dibatalkan.",
+  "tachyon_aeronautics.transfer.rollback": "Sebagian blok gagal dipulihkan. Periksa log server.",
+  "tachyon_aeronautics.transfer.blocked": "Tidak bisa mendarat: ada blok di %s, %s, %s.",
+  "tachyon_aeronautics.transfer.save": "Data simpanan kapal tidak dapat diakses. Pemindahan dibatalkan.",
+  "tachyon_aeronautics.transfer.empty": "Tidak ada blok yang bisa dirakit di titik ini.",
+  "tachyon_aeronautics.transfer.limit": "Kapal dapat membawa paling banyak 2048 blok. Periksa area lem.",
+  "tachyon_aeronautics.transfer.anchor": "Blok ini tidak bisa dirakit.",
+  "tachyon_aeronautics.transfer.missing": "Kapal tidak ditemukan."
+}

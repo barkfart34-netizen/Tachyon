@@ -7,29 +7,28 @@ use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use aeronautics_physics::math::{
     Quat, Vec3, quat_rotate, quat_rotate_inv, quat_slerp, v_add, v_sub,
 };
-use aeronautics_physics::BlockRole;
+use aeronautics_physics::{BlockRole, WheelVisualState};
 pub use aeronautics_physics::{Facing, TireKind};
 
 use crate::net::{RenderBlock, VesselSnapshot, role_from_code};
+use crate::entity_collision::{self, Hull};
+use create_kinetics::rules::collider::EntityBody;
+use std::sync::Arc;
 
 /// Local player state handed over by `remote_send_state` (`remote/mod.rs`).
-pub struct LocalPlayer {
-    pub position: [f64; 3],
-    pub velocity: [f64; 3],
-    pub width: f64,
-    pub height: f64,
-    pub max_up_step: f32,
-    pub on_ground: bool,
-    pub fall_distance: f64,
-    pub passenger: bool,
-}
+pub use mod_create::solid::client::LocalPlayer;
 
 #[derive(Clone, Debug)]
 pub(crate) struct ClientVessel {
     pub snapshot: VesselSnapshot,
     pub prev_position: Vec3,
     pub prev_orientation: Quat,
-    pub prev_center_of_mass: Vec3,
+    pub prev_propeller_angle: f32,
+    pub prev_wheel_visuals: Vec<WheelVisualState>,
+    hull: Arc<Hull>,
+    // An established rider consumes all pose changes since their last movement tick.
+    carry_from: Option<(Vec3, Quat)>,
+    supported_at: Option<Vec3>,
 }
 
 /// Interpolated vessel snapshot exported for `horizon-client` textured 6-DOF block rendering.
@@ -40,21 +39,61 @@ pub struct RenderVessel {
     pub orientation: Quat,
     pub center_of_mass: Vec3,
     pub engine_rpm: f32,
+    pub burner_heat: u8,
+    pub propeller_angle: f32,
+    pub wheel_visuals: Vec<WheelVisualState>,
     pub blocks: Vec<RenderBlock>,
+}
+
+fn lerp_angle(prev: f32, next: f32, t: f32) -> f32 {
+    let tau = std::f32::consts::TAU;
+    let delta = (next - prev).rem_euclid(tau);
+    let shortest = if delta > std::f32::consts::PI { delta - tau } else { delta };
+    (prev + shortest * t).rem_euclid(tau)
+}
+
+fn interpolate_wheels(
+    prev: &[WheelVisualState],
+    next: &[WheelVisualState],
+    t: f32,
+) -> Vec<WheelVisualState> {
+    next.iter()
+        .map(|nw| {
+            if let Some(pw) = prev.iter().find(|w| w.local == nw.local) {
+                WheelVisualState {
+                    local: nw.local,
+                    compression: pw.compression + (nw.compression - pw.compression) * t,
+                    rest_length: nw.rest_length,
+                    steer_rad: pw.steer_rad + (nw.steer_rad - pw.steer_rad) * t,
+                    spin_rad: lerp_angle(pw.spin_rad, nw.spin_rad, t),
+                    grounded: nw.grounded,
+                }
+            } else {
+                *nw
+            }
+        })
+        .collect()
 }
 
 /// Returns all live vessels in `dimension` with poses interpolated by `partial`.
 pub fn render_vessels(dimension: &str, partial: f64) -> Vec<RenderVessel> {
+    let t = partial.clamp(0.0, 1.0) as f32;
     snapshot_for_render(dimension)
         .into_iter()
         .map(|v| {
             let (position, orientation) = interpolated_pose(&v, partial);
+            let propeller_angle = lerp_angle(v.prev_propeller_angle, v.snapshot.propeller_angle, t);
+            let wheel_visuals =
+                interpolate_wheels(&v.prev_wheel_visuals, &v.snapshot.wheel_visuals, t);
             RenderVessel {
                 id: v.snapshot.id,
                 position,
                 orientation,
                 center_of_mass: v.snapshot.center_of_mass,
                 engine_rpm: v.snapshot.engine_rpm,
+                burner_heat: v.snapshot.burner_heat,
+                propeller_angle,
+                wheel_visuals,
                 blocks: v.snapshot.blocks,
             }
         })
@@ -83,21 +122,39 @@ pub(crate) fn apply_snapshot(snap: VesselSnapshot) {
     }
 
     let mut map = vessels();
-    let (prev_position, prev_orientation, prev_center_of_mass) = match map.get(&snap.id) {
-        Some(prev) => (
-            prev.snapshot.position,
-            prev.snapshot.orientation,
-            prev.snapshot.center_of_mass,
-        ),
-        None => (snap.position, snap.orientation, snap.center_of_mass),
-    };
+    let (prev_position, prev_orientation, prev_propeller_angle, prev_wheel_visuals) =
+        match map.get(&snap.id) {
+            Some(prev) => (
+                prev.snapshot.position,
+                prev.snapshot.orientation,
+                prev.snapshot.propeller_angle,
+                prev.snapshot.wheel_visuals.clone(),
+            ),
+            None => (
+                snap.position,
+                snap.orientation,
+                snap.propeller_angle,
+                snap.wheel_visuals.clone(),
+            ),
+        };
+    let hull = map.get(&snap.id).filter(|old| old.snapshot.blocks == snap.blocks)
+        .map(|old| Arc::clone(&old.hull)).unwrap_or_else(|| Arc::new(Hull::new(&snap)));
+    let supported_at = map.get(&snap.id).and_then(|old| old.supported_at);
+    let carry_from = map.get(&snap.id).map(|old| {
+        old.carry_from.filter(|_| supported_at.is_some())
+            .unwrap_or((prev_position, prev_orientation))
+    });
     map.insert(
         snap.id,
         ClientVessel {
             snapshot: snap,
             prev_position,
             prev_orientation,
-            prev_center_of_mass,
+            prev_propeller_angle,
+            prev_wheel_visuals,
+            hull,
+            carry_from,
+            supported_at,
         },
     );
 }
@@ -112,6 +169,10 @@ pub(crate) fn remove_vessel(id: u64) {
 pub fn clear() {
     LOCAL_PILOT_VESSEL.store(0, Ordering::Relaxed);
     vessels().clear();
+}
+
+pub fn has_vessels_in(dimension: &str) -> bool {
+    vessels().values().any(|v| v.snapshot.dimension == dimension)
 }
 
 pub(crate) fn snapshot_for_render(dimension: &str) -> Vec<ClientVessel> {
@@ -146,6 +207,20 @@ pub(crate) fn to_local(pos: Vec3, ori: Quat, com: Vec3, world: Vec3) -> Vec3 {
 }
 
 pub(crate) fn helm_local_pos(snap: &VesselSnapshot) -> Vec3 {
+    if let Some(seat_pos) = snap.pilot_seat
+        && let Some(b) = snap.blocks.iter().find(|b| b.local == seat_pos)
+    {
+        let y_off = if matches!(role_from_code(b.role_code), BlockRole::Seat) {
+            0.56
+        } else {
+            1.02
+        };
+        return [
+            f64::from(b.local[0]) + 0.5,
+            f64::from(b.local[1]) + y_off,
+            f64::from(b.local[2]) + 0.5,
+        ];
+    }
     if let Some(seat) = snap
         .blocks
         .iter()
@@ -197,16 +272,25 @@ pub(crate) fn helm_local_pos(snap: &VesselSnapshot) -> Vec3 {
 
 /// Keeps the local player riding cleanly on the helm seat when piloting or standing on a vessel deck.
 pub fn local_player_pass(player: &mut LocalPlayer) -> bool {
+    player_pass(None, player, &mut |motion,_| motion)
+}
+
+pub fn local_player_pass_in(dimension: &str, player: &mut LocalPlayer, allowed: &mut dyn FnMut(Vec3, [Vec3;2]) -> Vec3) -> bool {
+    player_pass(Some(dimension), player, allowed)
+}
+
+fn player_pass(dimension: Option<&str>, player: &mut LocalPlayer, allowed: &mut dyn FnMut(Vec3, [Vec3;2]) -> Vec3) -> bool {
     if player.passenger {
         return false;
     }
-    let map = vessels();
+    let mut map = vessels();
     if map.is_empty() {
         return false;
     }
 
     if let Some(pilot_id) = local_pilot_vessel_id()
         && let Some(v) = map.get(&pilot_id)
+        && dimension.is_none_or(|dim| dim == v.snapshot.dimension)
     {
         let seat = to_world(
             v.snapshot.position,
@@ -221,55 +305,30 @@ pub fn local_player_pass(player: &mut LocalPlayer) -> bool {
         return true;
     }
 
-    // Non-pilot passengers standing on deck: resolve top-surface support & carry by tick delta.
-    for v in map.values() {
-        let local = to_local(
-            v.snapshot.position,
-            v.snapshot.orientation,
-            v.snapshot.center_of_mass,
-            player.position,
-        );
-        let half_w = (player.width * 0.45).max(0.25);
-        for b in &v.snapshot.blocks {
-            let bx0 = f64::from(b.local[0]) - half_w;
-            let bx1 = f64::from(b.local[0] + 1) + half_w;
-            let bz0 = f64::from(b.local[2]) - half_w;
-            let bz1 = f64::from(b.local[2] + 1) + half_w;
-            let top = f64::from(b.local[1] + 1);
-            if local[0] >= bx0
-                && local[0] <= bx1
-                && local[2] >= bz0
-                && local[2] <= bz1
-                && local[1] >= top - 0.65
-                && local[1] <= top + 0.25
-                && player.velocity[1] <= 0.15
-            {
-                let old_world = to_world(
-                    v.prev_position,
-                    v.prev_orientation,
-                    v.prev_center_of_mass,
-                    [local[0], top, local[2]],
-                );
-                let new_world = to_world(
-                    v.snapshot.position,
-                    v.snapshot.orientation,
-                    v.snapshot.center_of_mass,
-                    [local[0], top, local[2]],
-                );
-                let delta = v_sub(new_world, old_world);
-                player.position = [
-                    player.position[0] + delta[0],
-                    new_world[1],
-                    player.position[2] + delta[2],
-                ];
-                player.velocity[1] = 0.0;
-                player.on_ground = true;
-                player.fall_distance = 0.0;
-                return true;
-            }
+    let mut body = EntityBody::new(player.position,player.width,player.height);
+    body.motion = player.velocity;
+    body.on_ground = player.on_ground;
+    body.fall_distance = player.fall_distance;
+    body.max_up_step = player.max_up_step;
+    let mut changed = false;
+    for vessel in map.values_mut().filter(|v| dimension.is_none_or(|d| d == v.snapshot.dimension)) {
+        let snap = &vessel.snapshot;
+        let previous = vessel.carry_from.take().unwrap_or((snap.position, snap.orientation));
+        let mut clip = |motion, bb: &create_kinetics::rules::collider_obb::Aabb| allowed(motion, [bb.min, bb.max]);
+        if let Some(foot) = vessel.supported_at.take() {
+            changed |= vessel.hull.rescue(snap, previous, foot, &mut body, &mut clip);
         }
+        let contact = entity_collision::collide(&vessel.hull, snap, previous, &mut body, &mut clip);
+        if contact == Some(entity_collision::Contact::Support) {
+            vessel.supported_at = Some(to_local(snap.position, snap.orientation, snap.center_of_mass, body.position));
+        }
+        changed |= contact.is_some();
     }
-    false
+    player.position = body.position;
+    player.velocity = body.motion;
+    player.on_ground = body.on_ground;
+    player.fall_distance = body.fall_distance;
+    changed
 }
 
 #[cfg(test)]
@@ -292,21 +351,26 @@ mod tests {
             engine_rpm: 64.0,
             burner_heat: 8,
             pilot_uuid: None,
+            pilot_seat: None,
+            propeller_angle: 0.0,
+            wheel_visuals: Vec::new(),
             telemetry: StepTelemetry::default(),
             blocks: vec![RenderBlock {
+                state: None,
                 local: [0, 0, 0],
                 block_id: "minecraft:oak_planks".into(),
                 role_code: encode_role(BlockRole::Hull),
                 facing: Facing::North,
                 rgb: 0xAA_AAAA,
                 tire: None,
+                shape: None,
             }],
         };
         apply_snapshot(snap1.clone());
 
         let mut snap2 = snap1;
         snap2.position = [0.5, 70.25, 0.0];
-        apply_snapshot(snap2);
+        apply_snapshot(snap2.clone());
 
         let mut player = LocalPlayer {
             position: [0.5, 71.2, 0.5],
@@ -322,7 +386,22 @@ mod tests {
         assert!(player.on_ground);
         assert_eq!(player.fall_distance, 0.0);
         assert!((player.position[0] - 1.0).abs() < 1e-6);
-        assert!((player.position[1] - 71.25).abs() < 1e-6);
+        // Create separates resting shapes by 1e-4 block.
+        assert!((player.position[1] - 71.25).abs() < 0.0002);
+        // A LAN client can receive two server ticks before its next movement tick.
+        for x in [0.7, 0.9] {
+            snap2.position[0] = x;
+            apply_snapshot(snap2.clone());
+        }
+        player.velocity[1] = -0.08;
+        assert!(local_player_pass(&mut player));
+        assert!((player.position[0] - 1.4).abs() < 1e-6, "lost deck motion: {:?}", player.position);
+        // At 40 blocks/s a single-block deck moves past its entire previous footprint.
+        snap2.position[0] += 2.;
+        apply_snapshot(snap2);
+        player.velocity[1] = -0.08;
+        assert!(local_player_pass(&mut player));
+        assert!((player.position[0] - 3.4).abs() < 1e-6);
         clear();
     }
 }

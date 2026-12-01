@@ -115,18 +115,27 @@ pub fn load(host: &mut dyn Host) -> GlueSet {
     if host.window() {
         return GlueSet::default();
     }
-    match GLUE.get_existing(host.new_server(), Holder::Level) {
-        Ok(Some(nbt)) => boxes_from_nbt(&nbt),
-        _ => GlueSet::default(),
-    }
+    read_super_glue(host.new_server()).unwrap_or_default()
+}
+
+/// The level's saved glue, for a native assembler running with this level in place.
+pub fn read_super_glue(host: &mut dyn mod_api::ServerHost) -> Result<GlueSet, mod_api::AttachmentError> {
+    Ok(GLUE.get_existing(host, Holder::Level)?.as_ref().map(boxes_from_nbt).unwrap_or_default())
+}
+
+/// Replace the attachment and the search snapshot together. Report write errors
+/// to assemblers that must roll a block transfer back if the glue cannot move.
+pub fn write_super_glue(host: &mut dyn mod_api::ServerHost, set: &GlueSet) -> Result<(), mod_api::AttachmentError> {
+    GLUE.set(host, Holder::Level, boxes_to_nbt(set))?;
+    lock(&SNAPSHOT).insert(host.dimension().to_owned(), Arc::new(set.clone()));
+    Ok(())
 }
 
 fn store(host: &mut dyn Host, set: &GlueSet) {
     if host.window() {
         return;
     }
-    let _ = GLUE.set(host.new_server(), Holder::Level, boxes_to_nbt(set));
-    lock(&SNAPSHOT).insert(host.dimension().to_owned(), Arc::new(set.clone()));
+    let _ = write_super_glue(host.new_server(), set);
 }
 
 /// Reads the level's glue for the search that follows (`Contraption.searchMovedStructure` asks

@@ -3,15 +3,27 @@
 use crate::aero::PilotInput;
 use crate::catalog::TireKind;
 use crate::mass::{BlockCell, MassProperties};
-use crate::math::{Quat, Vec3, quat_rotate, quat_rotate_inv, v_add, v_cross, v_dot, v_scale};
+use crate::math::{Pos, Quat, Vec3, quat_rotate, quat_rotate_inv, v_add, v_cross, v_dot, v_scale};
+
+/// Per-wheel suspension, steering, and spin state for client animation & FX.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WheelVisualState {
+    pub local: Pos,
+    pub compression: f32,
+    pub rest_length: f32,
+    pub steer_rad: f32,
+    pub spin_rad: f32,
+    pub grounded: bool,
+}
 
 /// Result of one ground-wheel suspension & drive evaluation step.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct WheelSummary {
     pub grounded_wheels: usize,
     pub total_wheels: usize,
     pub force_world: Vec3,
     pub torque_local: Vec3,
+    pub wheel_states: Vec<WheelVisualState>,
 }
 
 /// Evaluates every mounted wheel on the contraption against world terrain via `is_solid`.
@@ -24,6 +36,32 @@ pub fn step_wheels(
     blocks: &[BlockCell],
     input: PilotInput,
     is_solid: &dyn Fn(Vec3) -> bool,
+) -> WheelSummary {
+    step_with_raycast(
+        body_pos,
+        body_vel,
+        orientation,
+        omega_local,
+        mass,
+        blocks,
+        input,
+        0.05,
+        &[],
+        |origin, down, length| raycast_ground(origin, down, length, is_solid),
+    )
+}
+
+pub(crate) fn step_with_raycast(
+    body_pos: Vec3,
+    body_vel: Vec3,
+    orientation: Quat,
+    omega_local: Vec3,
+    mass: &MassProperties,
+    blocks: &[BlockCell],
+    input: PilotInput,
+    dt: f64,
+    prev_visuals: &[WheelVisualState],
+    cast: impl Fn(Vec3, Vec3, f64) -> Option<f64>,
 ) -> WheelSummary {
     let input = input.clamped();
     let down_world = quat_rotate(orientation, [0.0, -1.0, 0.0]);
@@ -41,6 +79,12 @@ pub fn step_wheels(
     }
 
     let drive_scale = 1.0 / (total_wheels.max(1) as f64).sqrt();
+    let has_front_back_split = wheels
+        .iter()
+        .any(|(c, _)| (f64::from(c.local[2]) + 0.5 - mass.center_of_mass[2]).abs() > 0.05);
+    let mut wheel_states = Vec::with_capacity(total_wheels);
+    let omega_world = quat_rotate(orientation, omega_local);
+    let tau = std::f32::consts::TAU;
 
     for (cell, tire) in wheels {
         let local_center = [
@@ -53,21 +97,47 @@ pub fn step_wheels(
             local_center[1] - mass.center_of_mass[1],
             local_center[2] - mass.center_of_mass[2],
         ];
-        let hub_world = v_add(body_pos, quat_rotate(orientation, local_center));
+        let r_world = quat_rotate(orientation, r_local);
+        let hub_world = v_add(v_add(body_pos, mass.center_of_mass), r_world);
         let rest_len = tire.rest_length();
 
-        let Some(hit_dist) = raycast_ground(hub_world, down_world, rest_len, is_solid) else {
+        let is_front = !has_front_back_split || r_local[2] < -0.05;
+        let steer_rad = if is_front { input.yaw * 0.45 } else { 0.0 };
+        let prev_spin = prev_visuals
+            .iter()
+            .find(|w| w.local == cell.local)
+            .map_or(0.0, |w| w.spin_rad);
+
+        // Velocity at wheel contact patch = v_cm + R * (omega x r)
+        let patch_vel = v_add(body_vel, v_cross(omega_world, r_world));
+        let vel_local = quat_rotate_inv(orientation, patch_vel);
+
+        let Some(hit_dist) = cast(hub_world, down_world, rest_len) else {
+            let air_spin_rate = (-vel_local[2] / tire.radius()) as f32 * 0.25;
+            let spin_rad = (prev_spin + air_spin_rate * dt as f32).rem_euclid(tau);
+            wheel_states.push(WheelVisualState {
+                local: cell.local,
+                compression: 0.0,
+                rest_length: rest_len as f32,
+                steer_rad,
+                spin_rad,
+                grounded: false,
+            });
             continue;
         };
 
         grounded_wheels += 1;
         let compression = (rest_len - hit_dist).clamp(0.0, rest_len);
-
-        // Velocity at wheel contact patch = v_cm + R * (omega x r)
-        let r_world = quat_rotate(orientation, r_local);
-        let omega_world = quat_rotate(orientation, omega_local);
-        let patch_vel = v_add(body_vel, v_cross(omega_world, r_world));
-        let vel_local = quat_rotate_inv(orientation, patch_vel);
+        let spin_rate = (-vel_local[2] / tire.radius()) as f32;
+        let spin_rad = (prev_spin + spin_rate * dt as f32).rem_euclid(tau);
+        wheel_states.push(WheelVisualState {
+            local: cell.local,
+            compression: compression as f32,
+            rest_length: rest_len as f32,
+            steer_rad,
+            spin_rad,
+            grounded: true,
+        });
 
         // Spring + vertical damping force along local +Y.
         let up_vel = vel_local[1];
@@ -102,7 +172,50 @@ pub fn step_wheels(
         total_wheels,
         force_world,
         torque_local,
+        wheel_states,
     }
+}
+
+/// First intersection along a suspension ray. Each axis clips the same distance
+/// interval; this also catches a contact thinner than a wheel's sampling stride.
+pub(crate) fn raycast_shapes<S: AsRef<[[f64; 6]]>>(
+    origin: Vec3, down: Vec3, length: f64, shapes: &impl Fn(Pos) -> S,
+) -> Option<f64> {
+    let end = v_add(origin, v_scale(down, length));
+    let lo = [0, 1, 2].map(|i| origin[i].min(end[i]).floor() as i32);
+    let hi = [0, 1, 2].map(|i| origin[i].max(end[i]).floor() as i32);
+    let mut nearest = None;
+    // Walls and fence posts can extend into the cell above their owner.
+    for y in lo[1].saturating_sub(1)..=hi[1] {
+        for x in lo[0]..=hi[0] {
+            for z in lo[2]..=hi[2] {
+                let pos = [x, y, z];
+                let start = [0, 1, 2].map(|i| origin[i] - f64::from(pos[i]));
+                for b in shapes(pos).as_ref() {
+                    if let Some(distance) = ray_box(start, down, nearest.unwrap_or(length), b) {
+                        nearest = Some(distance);
+                    }
+                }
+            }
+        }
+    }
+    nearest
+}
+
+fn ray_box(start: Vec3, direction: Vec3, mut exit: f64, b: &[f64; 6]) -> Option<f64> {
+    let mut entry = 0.0_f64;
+    for i in 0..3 {
+        if direction[i].abs() < 1e-12 {
+            if start[i] < b[i] || start[i] >= b[i + 3] { return None; }
+        } else {
+            let a = (b[i] - start[i]) / direction[i];
+            let b = (b[i + 3] - start[i]) / direction[i];
+            entry = entry.max(a.min(b));
+            exit = exit.min(a.max(b));
+            if entry > exit { return None; }
+        }
+    }
+    Some(entry)
 }
 
 fn raycast_ground(origin: Vec3, down: Vec3, max_dist: f64, is_solid: &dyn Fn(Vec3) -> bool) -> Option<f64> {
