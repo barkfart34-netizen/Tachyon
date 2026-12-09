@@ -11,8 +11,8 @@ use crate::body::{RigidContraption, StepTelemetry};
 use crate::buoyancy;
 use crate::catalog::BlockRole;
 use crate::math::{
-    GRAVITY, IDENTITY_QUAT, Pos, Vec3, quat_normalize, quat_rotate, quat_rotate_inv,
-    quat_to_yaw_pitch_roll, v_add, v_cross, v_len, v_scale, v_sub,
+    GRAVITY, IDENTITY_QUAT, Pos, Vec3, air_density, quat_canonical, quat_normalize, quat_rotate,
+    quat_rotate_inv, quat_to_yaw_pitch_roll, v_add, v_cross, v_len, v_scale, v_sub,
 };
 use crate::wheels;
 
@@ -81,7 +81,7 @@ fn to_drot(q: [f64; 4]) -> DRot3 {
 }
 
 fn from_drot(q: DRot3) -> [f64; 4] {
-    quat_normalize([q.w, q.x, q.y, q.z])
+    quat_canonical([q.w, q.x, q.y, q.z])
 }
 
 fn clamp_vec(v: Vec3, max_len: f64) -> Vec3 {
@@ -121,8 +121,15 @@ fn drive_is_neutral(drive: &VesselDrive) -> bool {
         && i.vertical.abs() < 1e-3
 }
 
-fn has_active_lift_or_thrust(body: &RigidContraption) -> bool {
-    if body.burner_heat > 0 {
+fn has_active_lift_or_thrust(
+    body: &RigidContraption,
+    net: &crate::onboard::OnboardNetworkState,
+) -> bool {
+    if body.burner_heat > 0
+        || net.redstone_burner_heat > 0
+        || !net.powered_steam_vents.is_empty()
+        || net.connected_propellers > 0
+    {
         return true;
     }
     body.blocks.iter().any(|b| {
@@ -130,6 +137,41 @@ fn has_active_lift_or_thrust(body: &RigidContraption) -> bool {
         matches!(info.role, BlockRole::Levitite)
             || (matches!(info.role, BlockRole::SteamVent) && b.powered)
     })
+}
+
+/// Gently aligns a braked grounded vessel upright and toward the nearest 90° cardinal yaw before landing.
+pub fn soft_landing_alignment_torque(
+    orientation: [f64; 4],
+    angular_velocity: Vec3,
+    inertia_diag: Vec3,
+) -> Vec3 {
+    let up_local = quat_rotate_inv(orientation, [0.0, 1.0, 0.0]);
+    let level_axis = v_cross([0.0, 1.0, 0.0], up_local);
+    let (yaw_deg, _, _) = quat_to_yaw_pitch_roll(orientation);
+    let snap_yaw = (yaw_deg / 90.0).round() * 90.0;
+    let mut yaw_err_deg = (snap_yaw - yaw_deg).rem_euclid(360.0);
+    if yaw_err_deg > 180.0 {
+        yaw_err_deg -= 360.0;
+    }
+    let yaw_err_rad = yaw_err_deg.to_radians();
+    [
+        inertia_diag[0] * (level_axis[0] * 18.0 - angular_velocity[0] * 5.0),
+        inertia_diag[1] * (yaw_err_rad * 52.0 - angular_velocity[1] * 6.5),
+        inertia_diag[2] * (level_axis[2] * 18.0 - angular_velocity[2] * 5.0),
+    ]
+}
+
+fn needs_soft_alignment(body: &RigidContraption, drive: &VesselDrive, net: &crate::onboard::OnboardNetworkState) -> bool {
+    if !body.grounded || drive.grab.is_some() || !(drive.input.brake || net.redstone_brake) {
+        return false;
+    }
+    let (yaw_deg, pitch_deg, roll_deg) = quat_to_yaw_pitch_roll(body.orientation);
+    let snap_yaw = (yaw_deg / 90.0).round() * 90.0;
+    let mut yaw_err_deg = (snap_yaw - yaw_deg).rem_euclid(360.0);
+    if yaw_err_deg > 180.0 {
+        yaw_err_deg -= 360.0;
+    }
+    yaw_err_deg.abs() > 1.0 || pitch_deg.abs() > 1.0 || roll_deg.abs() > 1.0
 }
 
 fn has_floor_support<S: AsRef<[[f64; 6]]>>(
@@ -310,6 +352,7 @@ pub fn step_vessels_with_drives<S: AsRef<[[f64; 6]]>>(
     let mut backups = Vec::with_capacity(bodies.len());
     let mut resting = vec![false; bodies.len()];
     let mut bounds = Vec::with_capacity(bodies.len());
+    let mut nets = Vec::with_capacity(bodies.len());
     for (idx, body) in bodies.iter_mut().enumerate() {
         sanitize_pose(body);
         body.ensure_caches();
@@ -320,16 +363,20 @@ pub fn step_vessels_with_drives<S: AsRef<[[f64; 6]]>>(
             body.angular_velocity,
         ));
         bounds.push(body_world_bounds(body));
+        let cm_y = body.position[1] + body.mass.center_of_mass[1];
+        let net = crate::onboard::evaluate_onboard(&body.blocks, cm_y, v_len(body.velocity));
         let drive = drives.get(idx).copied().unwrap_or_default();
         if body.grounded
             && v_len(body.velocity) < 0.005
             && v_len(body.angular_velocity) < 0.005
             && drive_is_neutral(&drive)
-            && !has_active_lift_or_thrust(body)
+            && !needs_soft_alignment(body, &drive, &net)
+            && !has_active_lift_or_thrust(body, &net)
             && has_floor_support(body, shapes)
         {
             resting[idx] = true;
         }
+        nets.push(net);
     }
 
     // Wake any resting vessel near a moving/active vessel so collisions stay responsive.
@@ -443,7 +490,11 @@ pub fn step_vessels_with_drives<S: AsRef<[[f64; 6]]>>(
     let mut metas = Vec::with_capacity(bodies.len());
     for (idx, body) in bodies.iter_mut().enumerate() {
         let drive = drives.get(idx).copied().unwrap_or_default();
-        let input = drive.input.clamped();
+        let net = &nets[idx];
+        let mut input = drive.input.clamped();
+        if net.redstone_brake {
+            input.brake = true;
+        }
         body.throttle = input.throttle;
 
         if !active[idx] {
@@ -467,13 +518,19 @@ pub fn step_vessels_with_drives<S: AsRef<[[f64; 6]]>>(
         let weight_n = body.mass.total_mass * GRAVITY;
         let gravity_force = [0.0, -weight_n, 0.0];
 
+        let effective_burner = if body.burner_heat > 0 || net.redstone_burner_heat > 0 {
+            Some(body.burner_heat.max(net.redstone_burner_heat))
+        } else {
+            None
+        };
+        buoyancy::step_balloon_gas(&mut body.balloons, effective_burner, input.vertical, dt);
         let buoy = buoyancy::solve_buoyancy(
             cm_world[1],
             body.orientation,
             body.mass.center_of_mass,
             &body.blocks,
             &body.balloons,
-            (body.burner_heat > 0).then_some(body.burner_heat),
+            effective_burner,
             input.vertical,
         );
 
@@ -507,6 +564,37 @@ pub fn step_vessels_with_drives<S: AsRef<[[f64; 6]]>>(
         );
         let mut total_torque_local =
             v_add(buoy.torque_local, v_add(aero.torque_local, wheel_res.torque_local));
+
+        if !net.powered_steam_vents.is_empty() {
+            let rho = air_density(cm_world[1]);
+            let residual_frac = 1.0 - f64::from(input.throttle.abs());
+            if residual_frac > 1e-4 {
+                let mut vent_force_local = [0.0_f64; 3];
+                for &vi in &net.powered_steam_vents {
+                    if let Some(cell) = body.blocks.get(vi)
+                        && !cell.powered
+                    {
+                        let f = v_scale(
+                            cell.facing.unit(),
+                            3_600.0 * residual_frac * (0.4 + 0.6 * rho),
+                        );
+                        vent_force_local = v_add(vent_force_local, f);
+                    }
+                }
+                total_force = v_add(total_force, quat_rotate(body.orientation, vent_force_local));
+            }
+        }
+
+        if body.grounded && input.brake && drive.grab.is_none() && v_len(body.velocity) < 1.5 {
+            total_torque_local = v_add(
+                total_torque_local,
+                soft_landing_alignment_torque(
+                    body.orientation,
+                    body.angular_velocity,
+                    body.mass.inertia_diag,
+                ),
+            );
+        }
 
         let mut grabbed = false;
         if let Some(grab) = drive.grab
@@ -585,11 +673,19 @@ pub fn step_vessels_with_drives<S: AsRef<[[f64; 6]]>>(
         }
 
         let mut colliders = Vec::with_capacity(body.cached_colliders.len());
+        let aligning = body.grounded && input.brake && drive.grab.is_none() && v_len(body.velocity) < 1.5;
+        let friction = if grabbed {
+            0.05
+        } else if aligning {
+            0.02
+        } else {
+            0.5
+        };
         for &(offset, half) in &body.cached_colliders {
             let col = ColliderBuilder::new(SharedShape::cuboid(half[0], half[1], half[2]))
                 .translation(to_dvec(offset))
                 .density(0.0)
-                .friction(if grabbed { 0.05 } else { 0.5 })
+                .friction(friction)
                 .restitution(0.0)
                 .contact_skin(0.0)
                 .build();
@@ -601,7 +697,12 @@ pub fn step_vessels_with_drives<S: AsRef<[[f64; 6]]>>(
             .iter()
             .filter(|b| crate::catalog::is_engine(&b.id))
             .count();
-        let engine_rpm = aero::compute_propeller_rpm(engine_count, 48.0, input.throttle);
+        let pilot_rpm = aero::compute_propeller_rpm(engine_count, 48.0, input.throttle);
+        let engine_rpm = if net.has_kinetic_drivetrain && pilot_rpm.abs() < net.kinetic_rpm * 0.5 {
+            net.kinetic_rpm
+        } else {
+            pilot_rpm
+        };
         let visual_rpm = if engine_rpm.abs() < 4.0 && input.throttle.abs() > 0.02 {
             input.throttle * 32.0
         } else {
@@ -643,7 +744,7 @@ pub fn step_vessels_with_drives<S: AsRef<[[f64; 6]]>>(
     });
 
     let mut telemetry = Vec::with_capacity(bodies.len());
-    for ((body, meta), backup) in bodies.iter_mut().zip(metas).zip(backups) {
+    for (idx, ((body, meta), backup)) in bodies.iter_mut().zip(metas).zip(backups).enumerate() {
         let Some(rb_handle) = meta.rb_handle else {
             let (yaw_deg, pitch_deg, roll_deg) = quat_to_yaw_pitch_roll(body.orientation);
             telemetry.push(StepTelemetry {
@@ -740,6 +841,16 @@ pub fn step_vessels_with_drives<S: AsRef<[[f64; 6]]>>(
         sanitize_pose(body);
 
         body.grounded = !meta.grabbed && (hull_grounded || meta.grounded_wheels > 0);
+        let neutral_drive = drives.get(idx).is_none_or(drive_is_neutral);
+        if !meta.grabbed
+            && neutral_drive
+            && body.grounded
+            && v_len(body.velocity) < 0.03
+            && v_len(body.angular_velocity) < 0.03
+        {
+            body.velocity = [0.0; 3];
+            body.angular_velocity = [0.0; 3];
+        }
         body.engine_rpm = meta.engine_rpm;
         let (yaw_deg, pitch_deg, roll_deg) = quat_to_yaw_pitch_roll(body.orientation);
         telemetry.push(StepTelemetry {
@@ -963,6 +1074,36 @@ mod tests {
         assert!(hull.position.iter().all(|v| v.is_finite()));
         assert!(hull.velocity.iter().all(|v| v.is_finite()));
         assert!(hull.orientation.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn soft_landing_alignment_squares_yaw_and_levels_hull_under_brake() {
+        let mut hull = RigidContraption::from_blocks(
+            14,
+            [0.0, 64.0, 0.0],
+            vec![
+                BlockCell::new([-1, 0, 0], "minecraft:oak_planks", Facing::North),
+                BlockCell::new([1, 0, 0], "minecraft:oak_planks", Facing::North),
+            ],
+        );
+        hull.orientation = crate::math::quat_from_euler(12.0_f64.to_radians(), 0.12, 0.08);
+        hull.grounded = true;
+        let floor = |p: Pos| -> &[[f64; 6]] {
+            if p[1] <= 63 { &[[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]] } else { &[] }
+        };
+        let brake_drive = VesselDrive {
+            input: PilotInput {
+                brake: true,
+                ..PilotInput::default()
+            },
+            ..VesselDrive::default()
+        };
+        for _ in 0..40 {
+            step_vessels_with_drives(&mut [&mut hull], &[brake_drive], 0.05, &floor);
+        }
+        let (yaw, pitch, roll) = quat_to_yaw_pitch_roll(hull.orientation);
+        assert!(yaw.abs() < 2.5, "yaw must settle near 0 mod 90: yaw={yaw}");
+        assert!(pitch.abs() < 2.0 && roll.abs() < 2.0, "must level upright: p={pitch} r={roll}");
     }
 
     #[test]

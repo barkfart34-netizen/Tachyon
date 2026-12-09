@@ -9,6 +9,7 @@ pub mod catalog;
 pub mod contact;
 pub mod mass;
 pub mod math;
+pub mod onboard;
 pub mod rapier_world;
 pub mod sensors;
 pub mod wheels;
@@ -16,19 +17,24 @@ pub mod wheels;
 pub use aero::{AeroResult, PilotInput, compute_propeller_rpm, step_aero};
 pub use assembly::{AssemblyError, WorldBlockSample, assemble_from_world};
 pub use body::{RigidContraption, StepTelemetry};
-pub use buoyancy::{BalloonPocket, BuoyancySummary, detect_balloons, solve_buoyancy};
+pub use buoyancy::{
+    BalloonPocket, BuoyancySummary, LiftingGasType, detect_balloons, solve_buoyancy,
+    step_balloon_gas,
+};
+pub use onboard::{OnboardNetworkState, evaluate_onboard};
 pub use catalog::{
     BlockMass, BlockRole, TireKind, classify, is_engine, is_envelope, is_sail, is_seat,
     is_unmovable,
 };
 pub use mass::{BlockCell, MassProperties, compute_mass_properties};
 pub use math::{
-    Facing, GRAVITY, IDENTITY_QUAT, Pos, Quat, Vec3, air_density, quat_from_euler,
-    quat_integrate_omega, quat_mul, quat_normalize, quat_rotate, quat_rotate_inv, quat_slerp,
-    quat_to_yaw_pitch_roll,
+    Facing, GRAVITY, IDENTITY_QUAT, Pos, Quat, Vec3, air_density, quat_canonical,
+    quat_from_euler, quat_integrate_omega, quat_mul, quat_normalize, quat_rotate, quat_rotate_inv,
+    quat_slerp, quat_to_yaw_pitch_roll,
 };
 pub use rapier_world::{
-    GrabTarget, RapierScene, VesselDrive, step_vessels, step_vessels_with_drives,
+    GrabTarget, RapierScene, VesselDrive, soft_landing_alignment_torque, step_vessels,
+    step_vessels_with_drives,
 };
 pub use sensors::{
     altitude_sensor_signal, burner_state_for_heat, burner_variant_for_heat,

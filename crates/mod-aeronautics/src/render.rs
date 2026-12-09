@@ -20,14 +20,16 @@ const PROPELLER_PLATE: &str = "aeronautics:block/propeller_bearing/bearing_plate
 const PROPELLER_GYRO_PLATE: &str =
     "aeronautics:block/gyroscopic_propeller_bearing/metal_bearing_plate";
 const BURNER_FIRE: &str = "aeronautics:block/adjustable_burner/fire";
+const ASSEMBLER_LEVER: &str = "simulated:block/physics_assembler/lever";
 
-const STANDALONE_MODELS: [&str; 6] = [
+const STANDALONE_MODELS: [&str; 7] = [
     PROPELLER_WOOD,
     PROPELLER_ANDESITE,
     PROPELLER_SMART,
     PROPELLER_PLATE,
     PROPELLER_GYRO_PLATE,
     BURNER_FIRE,
+    ASSEMBLER_LEVER,
 ];
 
 static MODELS: LazyLock<Mutex<HashMap<&'static str, ModelRef>>> = LazyLock::new(Mutex::default);
@@ -136,27 +138,53 @@ pub(crate) fn draw_animated_parts(
 
     for vessel in &vessels {
         for b in vessel.blocks.iter() {
-            if let Some(model_name) = model_for_block(&b.block_id)
+            if vessel.engine_rpm.abs() > 0.5
+                && let Some(model_name) = model_for_block(&b.block_id)
                 && models.contains_key(model_name)
             {
                 let q = q_mul(
                     q_mul(vessel.orientation, facing_quat(b.facing)),
                     q_axis_angle([0.0, 1.0, 0.0], f64::from(vessel.propeller_angle)),
                 );
+                // Nudge slightly along facing axis so spinning blades don't Z-fight with static base models.
+                let face_u = b.facing.unit();
                 let origin = solid::to_world(
                     vessel.position,
                     vessel.orientation,
                     vessel.center_of_mass,
                     [
-                        f64::from(b.local[0]) + 0.5,
-                        f64::from(b.local[1]) + 0.5,
-                        f64::from(b.local[2]) + 0.5,
+                        f64::from(b.local[0]) + 0.5 + face_u[0] * 0.008,
+                        f64::from(b.local[1]) + 0.5 + face_u[1] * 0.008,
+                        f64::from(b.local[2]) + 0.5 + face_u[2] * 0.008,
                     ],
                 );
                 by_model.entry(model_name).or_default().push(ModelInstance::new(
                     origin,
                     centered_transform(q, 1.0),
                     0xFFFF_FFFF,
+                    LightCoords::FULL_BRIGHT,
+                    Overlay::NONE,
+                ));
+            } else if b.block_id == "simulated:physics_assembler"
+                && models.contains_key(ASSEMBLER_LEVER)
+            {
+                // Draw engaged lever highlight tilted forward slightly when vessel is live.
+                let tilt = q_axis_angle([1.0, 0.0, 0.0], 0.35);
+                let q = q_mul(vessel.orientation, tilt);
+                let origin = solid::to_world(
+                    vessel.position,
+                    vessel.orientation,
+                    vessel.center_of_mass,
+                    [
+                        f64::from(b.local[0]) + 0.5,
+                        f64::from(b.local[1]) + 0.515,
+                        f64::from(b.local[2]) + 0.5,
+                    ],
+                );
+                by_model.entry(ASSEMBLER_LEVER).or_default().push(ModelInstance::new(
+                    origin,
+                    centered_transform(q, 1.005),
+                    0xFFCC_FFDD,
                     LightCoords::FULL_BRIGHT,
                     Overlay::NONE,
                 ));

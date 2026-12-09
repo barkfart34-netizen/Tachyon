@@ -18,6 +18,7 @@ pub const ACTION_BURNER_DOWN: u8 = 4;
 pub const ACTION_GLUE_VIEW: u8 = 5;
 pub const ACTION_INTERACT_VESSEL: u8 = 6;
 pub const ACTION_STAFF_THROW: u8 = 7;
+pub const ACTION_GLUE_RESIZE: u8 = 8;
 
 /// Compact block descriptor sent in vessel snapshots for 6-DOF client rendering & solid deck collision.
 #[derive(Clone, Debug, PartialEq)]

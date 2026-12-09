@@ -2,10 +2,10 @@
 
 > **Untuk agen AI berikutnya:** Baca dokumen ini lebih dulu sebelum memindai ulang kode. Seluruh status progres, peta file, bug yang sudah terverifikasi, keputusan lisensi fisika, aset/kode Create yang bisa dipakai ulang, dan tahapan kerja terurut dicatat secara jujur di sini.
 
-- **Tanggal pembaruan:** 2 Desember 2026
-- **Baseline:** `46b3ccd476` + perbaikan performa fisika, guard anti-`Connection Lost`, delta `PoseUpdate`, & manipulasi bebas `creative_physics_staff` pada cabang `tachyon` ([issue #2](https://github.com/barkfart34-netizen/Tachyon/issues/2)).
+- **Tanggal pembaruan:** 9 Desember 2026
+- **Baseline:** `6428b0fdfe` + perbaikan flicker/glitch render & interpolasi, penyelesaian **Tahap 2**, serta fondasi **Tahap 3** pada cabang `tachyon` ([issue #2](https://github.com/barkfart34-netizen/Tachyon/issues/2)).
 - **Target mod referensi:** `create-aeronautics-bundled-1.21.1-1.3.2.jar` (berbasis **Create 6.0.10** + **Sable 2.x** `dev.ryanhcode.sable`, total **905 kelas Java top-level**: `simulated` 634, `aeronautics` 202, `offroad` 69).
-- **Status:** **Tahap 1 selesai & terverifikasi**, ditambah **optimasi mobile 17× + anti-disconnect + `creative_physics_staff` grab/move/throw/push** (2 Des 2026); **Tahap 2 berjalan** (animasi 6-DOF baling-baling/roda/api burner, partikel & suara, raycast interaksi blok onboard 6-DOF, HUD Physics Staff, dan guard `/tick freeze` terpasang; resize lem `Ctrl+Scroll` dan animasi tuas `PhysicsAssembler` masih terbuka).
+- **Status:** **Tahap 1 & Tahap 2 selesai & terverifikasi**, **Tahap 3 fondasi aktif** (`BalloonLayerGraph` 3D + `LiftingGasType`, propagasi redstone + jaringan Kinetik Create onboard `onboard.rs`, serta soft landing alignment sebelum pendaratan). Tersisa pada **Tahap 3–4**: hold-click mouse `SteeringWheel` + `ValueBox`, `WheelMount` `ValueBox` suspensi, GUI kustom `simulated`, dan blok mekanik lanjutan (`SwivelBearing`, `Spring`, `RopeWinch`, dll.).
 - **Kebijakan lisensi solver fisika:** `aeronautics-physics` memakai **`rapier3d-f64 0.36.1`** + **`parry3d-f64 0.31.1`** resmi Dimforge (berlisensi **Apache-2.0**). Fork **`ryanhcode/sable`** / `sable_rapier` **ditolak dan tidak boleh disalin** ke repositori karena berlisensi **PolyForm Shield 1.0.0** (non-compete source-available).
 - **Dokumen pendamping:** [rencana-modpack.md](rencana-modpack.md) · [create-port.md](create-port.md) · [tce.md](tce.md)
 
@@ -52,8 +52,15 @@
     - **Benchmark `--release` (`aeronautics-physics::bench_parked_2048_and_eight_vessels`):**
       - Rakit 2.048 blok parkir: **median `0,6422 ms` / p95 `1,0151 ms`** (turun ~17× dari baseline sebelumnya `11,06 ms` / `14,44 ms`).
       - **8 blok fisika terpisah simultan + 1 blok aktif di-grab 3D:** **median `0,2148 ms` / p95 `0,3612 ms`**.
-    - **Unit test — 42/42 lulus (0 warning di kedua crate):** `cargo test --locked --offline --no-fail-fast -j 1 -p aeronautics-physics -p mod-aeronautics --message-format short` -> `aeronautics-physics` **27/27 lulus** (ditambah tes resting wake, grab spring, fallback empty-shape, `NaN` safety; 1 benchmark `#[ignore]`), `mod-aeronautics` **15/15 lulus** (ditambah `server_pose_update_and_local_grab_roundtrip`, `pose_update_preserves_blocks_arc_and_rejects_non_finite`, `staff_impulse_and_empty_shape_fallback_step_cleanly`, dan klasifikasi `GrabToggle`).
-    - **Verifikasi `cargo check` lintas target (semua keluar 0, 0 error):** `tachyon-desktop`, `tachyon-android` (host, 2m 15s), dan `tachyon-android --target aarch64-linux-android` (NDK API 29 + LLVM clang, 4m 02s). *(Catatan host: link biner debug penuh `tachyon-desktop.exe` di mesin dev 8 GB RAM lokal terbentur batas commit virtual ~3,95 GB pada `horizon-client (lib)`, sehingga verifikasi target biner memakai `cargo check` penuh sedangkan artefak rilis dibangun di GitHub Actions `Tachyon APK` / `Tachyon Windows`.)*
+    - **Unit test — 52/52 lulus (0 warning di kedua crate):** `cargo test --locked --offline --no-fail-fast -j 1 -p aeronautics-physics -p mod-aeronautics --message-format short` -> `aeronautics-physics` **32/32 lulus** + 1 benchmark `#[ignore]`; `mod-aeronautics` **20/20 lulus**.
+  - **Pembaruan 9 Desember 2026 (Perbaikan Flicker/Glitch, Penyelesaian Tahap 2, & Fondasi Tahap 3):**
+    - **Perbaikan flicker/glitch render & fisika:**
+      1. *Interpolasi klien monoton (`solid.rs::client_tick`, dipanggil dari `lib.rs::client_tick_post`):* memisahkan `target_*` dari `prev_*`/`render_*` agar berhenti merender sawtooth mundur saat server berhenti mengirim `PoseUpdate` saat kapal diam atau saat dua paket datang dalam satu tick; ditambah snap otomatis bila perpindahan `> 12` blok dan lock `SOLID_TEST_LOCK` di unit test (`resting_vessel_never_jumps_backward_when_updates_stop`, `multiple_packets_in_one_tick_never_jump_backward`).
+      2. *Kanonik kuaternion & anti-getar (`math.rs::quat_canonical`, `rapier_world.rs`, `server.rs`):* memetakan `-q` ke satu hemisfer konsisten (`from_drot` + `apply_snapshot` + `apply_pose_update`), memakai `ori_delta` berbasis dot-product di `level_tick`, dan meredam kecepatan mikro `< 0.03` pada kapal terparkir netral.
+      3. *Cahaya per-blok, Z-fighting, blok entity spesial, & bilah propeller (`game.rs`, `text_displays.rs`, `render.rs`):* `Game::sample_vessel_block_light` mengambil cahaya langit/blok maksimum di pusat & 6 tetangga ketika blok kapal menyentuh tanah/dinding agar tidak berkedip hitam pekat; offset halus per-ID mencegah Z-fighting koplanar pada depth buffer 16/24-bit mobile; `text_displays::has_special_model` + `special_block_model` merender peti/banner/kepala/lonceng di atas kapal; dan overlay bilah propeller standalone hanya digambar saat `engine_rpm.abs() > 0.5` dengan offset `0.008` blok agar tidak bentrok koplanar dengan model dasar statis.
+    - **Penyelesaian Tahap 2:** resize area Honey Glue lewat `Ctrl+Scroll` & tombol `[`/`]` (`ACTION_GLUE_RESIZE`, `on_glue_resize`, `resize_glue_zone`), audio propeller dinamis (`entity.phantom.flap`) & gesekan roda (`block.gravel.step`) di `fx.rs`, audio & visual tuas `PhysicsAssembler` saat rakit/darat (`render.rs`, `server.rs`), serta interaksi blok umum onboard untuk tuas/tombol/pintu 2-blok/trapdoor/fence gate/lampu (`interact.rs::ToggleBlock`, `toggle_onboard_block_state`).
+    - **Fondasi Tahap 3 (`aeronautics-physics`):** graf lapisan balon 3D `BalloonLayerGraph` (`layer_volumes`), `LiftingGasType`, & pengisian/pendinginan bertahap `step_balloon_gas` (`buoyancy.rs`); propagasi redstone & Kinetik Create onboard (`onboard.rs::evaluate_onboard` dengan clutch/shaft/cogwheel/sensor ketinggian & kecepatan yang terpasang ke `rapier_world.rs`); serta `soft_landing_alignment_torque` untuk meluruskan kapal ke atas & kelipatan yaw 90° saat direm di darat.
+    - **Verifikasi `cargo check` lintas target 9 Desember 2026 (semua keluar 0):** `tachyon-desktop` (`4m 14s`), `tachyon-android` (host), dan `tachyon-android --target aarch64-linux-android` (`9m 03s`, NDK API 29 + LLVM clang). *(Catatan host: link biner debug penuh `tachyon-desktop.exe` di mesin dev 8 GB RAM lokal terbentur batas commit virtual ~3,95 GB pada `horizon-client (lib)`, sehingga biner rilis penuh dibuat di GitHub Actions `Tachyon APK` / `Tachyon Windows`.)*
 
 ### Fondasi sebelumnya (`586c9dda2a`) yang tetap aktif
 - **Unduh & staging aset runtime (tanpa aset ARR di repo):** `tachyon/fetch.rs` mengunduh JAR bundel Create Aeronautics 1.3.2 dan `tachyon/aeronautics_port.rs` (`VERSION = "4"`) mengekstrak `aeronautics`, `simulated`, dan `offroad` secara bersih (strip namespace `create` lintas-mod & direktori nested `horizon/`), merestorasi JSON `neoforge:obj`, dan menormalkan cuboid model.
@@ -61,9 +68,8 @@
 - **Kamera bebas & HUD pilot:** Kamera pilot bebas (`Shift` turun, `Ctrl`/`C` turun ketinggian); HUD pilot strip berbingkai brass tampil saat mengemudi (`render.rs::render_gui_post`).
 
 ### Gap tersisa terhadap Create Aeronautics asli
-- **Sisa minor Tahap 1 / awal Tahap 2:** Resize kotak Honey Glue dengan `Ctrl+Scroll`, benchmark server penuh + `rapier3d-f64` untuk batas rakit 2.048 blok, dan animasi tuas `PhysicsAssembler`.
-- **Belum terhubung ke sistem Kinetik Create onboard (Tahap 3):** Baling-baling dan wheel mount belum digerakkan oleh jaringan **RPM Kinetik Create** & **sinyal redstone onboard** (masih kontrol `PilotInput`), interaksi container/tuas umum onboard di luar kursi/burner/wheel mount/assembler belum diteruskan ke blok entity onboard.
-- **GUI kustom & mekanika lanjutan `simulated`/`aeronautics`/`offroad` (Tahap 3–4):** `BalloonLayerGraph` 3D, hold-click mouse `SteeringWheel` + `ValueBox`, `WheelMount` `ValueBox` suspensi, disassembly alignment lembut sebelum snap, `DiagramScreen`, `LinkedTypewriterScreen`, `AltitudeSensorScreen`, `NameplateScreen`, `Borehead`, `SwivelBearing`, `Spring`, `RopeWinch`, `DockingConnector`, `Plunger`, `MountedPotatoCannon`, dan sinkronisasi HUD sentuh Android untuk kendali baru.
+- **Tersisa di Tahap 3:** `SteeringWheelBlockEntity` (tahan klik kanan + gerak mouse + `ValueBox` `angleInput`), `WheelMountBlockEntity` (`ValueBox` suspensi), pembukaan menu chest container onboard, serta `ControlSurface` & `AeroTurbine`.
+- **Tersisa di Tahap 4:** GUI kustom `simulated` (`DiagramScreen`, `LinkedTypewriterScreen`, `AltitudeSensorScreen`, `NameplateScreen`), blok mekanik lanjutan (`SwivelBearing`, `Spring`, `RopeWinch`, `DockingConnector`, `Plunger`, `Borehead`, `MountedPotatoCannon`), benchmark server penuh 2.048 blok, serta sinkronisasi HUD sentuh Android untuk kendali steering/GUI baru.
 
 ---
 
@@ -81,7 +87,8 @@
 | `body.rs` | `RigidContraption`, `StepTelemetry`, `surface_indices`, `propeller_angle`, `wheel_visuals`, `landing_anchor`, `snap_disassembly` | Memanggil delegasi ke `rapier_world::step_vessels` |
 | `contact.rs` *(baru)* | Helper SAT `BoxFrame`, kontak/ray-box helpers & tes regresi/stabilitas (`#[cfg_attr(not(test), allow(dead_code))]`) | Diverifikasi lewat tes SAT & kontak |
 | `aero.rs` | `PilotInput`, gaya dorong baling-baling, lift sayap, drag, kontrol arcade | Masih `PilotInput` langsung, menunggu RPM Kinetik di Tahap 3 |
-| `buoyancy.rs` | Gaya apung air & panas balon udara sederhana | Belum memakai 3D `BalloonLayerGraph` & `LiftingGasType` |
+| `buoyancy.rs` | `BalloonLayerGraph` 3D (`layer_volumes`), `LiftingGasType`, `step_balloon_gas`, daya apung balon & levitite | Mengisi/mendinginkan kantong udara bertahap; terhubung ke `step_vessels_with_drives` |
+| `onboard.rs` *(baru)* | Evaluasi redstone BFS & jaringan Kinetik Create (`evaluate_onboard`) untuk kapal aktif | Menghubungkan tuas/sensor ke burner/steam vent/rem serta mesin/shaft/clutch ke propeller/wheel |
 | `wheels.rs` | Raycast suspensi berbasis bentuk medan, `WheelVisualState` (`compression`, `steer_rad`, `spin_rad`, `grounded`), grip lateral & Ackerman | Hub berputar terhadap pusat massa + animasi suspensi/belok/putar |
 | `sensors.rs` | Pembacaan altimeter/speedometer/kompas & `burner_state_for_heat` | Belum terhubung ke redstone onboard |
 
@@ -162,16 +169,16 @@
 - [x] Migrasi rigid-body hull & antarkapal ke **`rapier3d-f64 0.36.1`** (Apache-2.0) dengan compound cuboid greedy + terrain voxels + CCD (`rapier_world.rs`).
 - [x] Honey Glue asli (konektivitas terukur, outline 3D + preview, partikel/suara, hapus klik kiri), capture/rollback NBT container + Super Glue, `/tick freeze` guard, persistensi `vessels-v1.json`, teruji lewat `smoke.py` & `lan.py`, plus `cargo check` Desktop & Android (`aarch64-linux-android`).
 
-### Tahap 2 — Visual Dinamis, Animasi Bagian, Audio & Interaksi Kursi/Blok *(SEDANG BERJALAN)*
-- [x] Animasi putar baling-baling & piringan bearing + api burner (`render.rs`, `net.rs`, `solid.rs`).
-- [x] Animasi ban `offroad:*_tire` (kompresi suspensi `drop_y`, `steer`, `spin`) di `game.rs:2274-2321`.
-- [x] Partikel burner/baling-baling/debu ban & suara `campfire.crackle` / lem / mount (`fx.rs`, `server.rs`).
-- [x] Raycast 6-DOF & interaksi klik kanan langsung untuk kursi, kemudi, burner, wheel mount, dan assembler (`interact.rs`, `server.rs`).
-- [ ] **Tersisa di Tahap 2:** resize area Honey Glue dengan `Ctrl+Scroll`, animasi tuas `PhysicsAssembler`, suara putar propeller/gesekan roda, interaksi chest/tuas umum onboard, serta benchmark server penuh + Rapier untuk rakit 2.048 blok.
+### Tahap 2 — Visual Dinamis, Animasi Bagian, Audio & Interaksi Kursi/Blok *(SELESAI)*
+- [x] Animasi putar baling-baling & piringan bearing + api burner (`render.rs`, `net.rs`, `solid.rs`) serta tuas `PhysicsAssembler` + suara `piston`/`lever`.
+- [x] Animasi ban `offroad:*_tire` (kompresi suspensi `drop_y`, `steer`, `spin`) di `game.rs:2322-2375` + cahaya per-blok `sample_vessel_block_light` + render `special_block_model` (peti, banner, dll.).
+- [x] Partikel burner/baling-baling/debu ban & suara `campfire.crackle` / propeller (`entity.phantom.flap`) / roda (`block.gravel.step`) / lem (`fx.rs`, `server.rs`).
+- [x] Resize Honey Glue via `Ctrl+Scroll` & `[`/`]` (`ACTION_GLUE_RESIZE`), plus raycast 6-DOF & interaksi klik kanan langsung untuk kursi, kemudi, burner, wheel mount, assembler, dan toggle tuas/tombol/pintu 2-blok/trapdoor/lampu (`interact.rs`, `server.rs`).
 
-### Tahap 3 — Integrasi Kinetik Create Onboard & Mekanika Asli Aeronautics
-1. **Simulasi Kinetik Create & Redstone Onboard:** jalankan solver jaringan `create-kinetics` & propagasi redstone pada grid lokal kapal aktif agar `Propeller` dan `WheelMount` menerima RPM & sinyal redstone nyata (dengan mode kompatibilitas opsional untuk kapal tanpa mesin Create penuh).
-2. **Mekanika Asli Blok Inti:** `SteeringWheelBlockEntity` (tahan klik kanan + gerak mouse + `ValueBox` `angleInput`), `WheelMountBlockEntity` (`ValueBox` suspensi), `ServerBalloon` (`BalloonLayerGraph` 3D + `LiftingGasType`), serta penyelarasan lembut sebelum `snap_disassembly`.
+### Tahap 3 — Integrasi Kinetik Create Onboard & Mekanika Asli Aeronautics *(SEDANG BERJALAN)*
+- [x] **Simulasi Kinetik Create & Redstone Onboard (`onboard.rs`, `rapier_world.rs`):** BFS redstone (tuas, tombol, redstone block, `altitude_sensor`, `velocity_sensor` -> burner, steam vent, rem roda) & jaringan Kinetik Create (`shaft`/`cogwheel`/`clutch`/engine -> propeller & wheel mount) dengan mode kompatibilitas penuh `PilotInput`.
+- [x] **Balon 3D & Pendaratan Lembut (`buoyancy.rs`, `rapier_world.rs`):** `BalloonLayerGraph` per-Y-layer + `LiftingGasType` + `step_balloon_gas`, serta `soft_landing_alignment_torque` saat rem ditekan di darat.
+- [ ] **Tersisa di Tahap 3:** `SteeringWheelBlockEntity` (tahan klik kanan + gerak mouse + `ValueBox` `angleInput`), `WheelMountBlockEntity` (`ValueBox` suspensi), pembukaan menu chest container onboard, serta `ControlSurface` & `AeroTurbine`.
 
 ### Tahap 4 — GUI Kustom `simulated`, Blok Lanjutan & Polish Android
 1. **GUI Kustom (`simulated`):** `DiagramScreen`, `AltitudeSensorScreen`, `LinkedTypewriterScreen`, `NameplateScreen` memakai gaya sprite Create/Aeronautics.

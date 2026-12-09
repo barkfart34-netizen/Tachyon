@@ -22,9 +22,9 @@ use mod_api::{
 };
 
 use crate::net::{
-    ACTION_BURNER_DOWN, ACTION_BURNER_UP, ACTION_DISASSEMBLE, ACTION_INTERACT_VESSEL,
-    ACTION_STAFF_THROW, ACTION_TOGGLE_PILOT, PAYLOAD_ID, PilotPacket, ServerMsg,
-    VesselPoseUpdate, snapshot_from,
+    ACTION_BURNER_DOWN, ACTION_BURNER_UP, ACTION_DISASSEMBLE, ACTION_GLUE_RESIZE,
+    ACTION_INTERACT_VESSEL, ACTION_STAFF_THROW, ACTION_TOGGLE_PILOT, PAYLOAD_ID, PilotPacket,
+    ServerMsg, VesselPoseUpdate, snapshot_from,
 };
 
 const USAGES: [(&str, u8); 5] = [
@@ -592,6 +592,9 @@ pub(crate) fn on_client_packet(host: &mut dyn ServerHost, player_uuid: u128, dat
     let Some(pkt) = PilotPacket::decode(data) else { return };
     match pkt.action {
         crate::net::ACTION_GLUE_VIEW => send_glue_view(host, player_uuid),
+        ACTION_GLUE_RESIZE => {
+            on_glue_resize(host, player_uuid, pkt.input.throttle);
+        }
         ACTION_INTERACT_VESSEL => {
             let held_id = host
                 .player(player_uuid)
@@ -988,9 +991,19 @@ pub(crate) fn right_click_block(
         return Flow::Cancel;
     }
 
-    if block_id == "simulated:physics_assembler" || held_id == "simulated:creative_physics_staff" {
+    if held_id == "simulated:physics_assembler"
+        || block_id == "simulated:physics_assembler"
+        || held_id == "simulated:creative_physics_staff"
+    {
         match assemble_at(host, &dimension, pos, None) {
             Ok((id, count)) => {
+                let pt = [
+                    f64::from(pos[0]) + 0.5,
+                    f64::from(pos[1]) + 0.5,
+                    f64::from(pos[2]) + 0.5,
+                ];
+                let _ = level.play_sound(host, "minecraft:block.piston.extend", pt, SoundSource::Blocks, 0.75, 1.1);
+                let _ = level.play_sound(host, "minecraft:block.lever.click", pt, SoundSource::Blocks, 0.65, 1.2);
                 if held_id == "simulated:creative_physics_staff" {
                     tell(
                         host,
@@ -1119,8 +1132,20 @@ fn try_interact_vessel(
 
     match action {
         crate::interact::VesselInteraction::Disassemble { vessel_id } => {
-            if let Err(err) = disassemble_vessel(host, vessel_id, Some(player_uuid)) {
-                tell_error(host, player_uuid, err);
+            let sound_pos = {
+                let s = lock();
+                s.vessels
+                    .get(&vessel_id)
+                    .map(|v| v.body.local_to_world(v.body.mass.center_of_mass))
+            };
+            match disassemble_vessel(host, vessel_id, Some(player_uuid)) {
+                Ok(_) => {
+                    if let (Some(level), Some(pt)) = (host.level(&dim), sound_pos) {
+                        let _ = level.play_sound(host, "minecraft:block.piston.contract", pt, SoundSource::Blocks, 0.75, 0.95);
+                        let _ = level.play_sound(host, "minecraft:block.lever.click", pt, SoundSource::Blocks, 0.65, 0.85);
+                    }
+                }
+                Err(err) => tell_error(host, player_uuid, err),
             }
             true
         }
@@ -1265,6 +1290,80 @@ fn try_interact_vessel(
                 }
                 broadcast_msg(host, &ServerMsg::Snapshot(snap));
                 tell(host, player_uuid, &format!("Memasang {held_id} pada Wheel Mount kapal #{vessel_id}."));
+                true
+            } else {
+                false
+            }
+        }
+        crate::interact::VesselInteraction::ToggleBlock { vessel_id, block_index } => {
+            let mut snap_out = None;
+            let mut world_pt = [0.0; 3];
+            let mut sound_name: &'static str = "minecraft:block.lever.click";
+            let mut sound_pitch: f32 = 1.0;
+            {
+                let mut s = lock();
+                let grabber = grabber_of(&s.grabs, vessel_id);
+                if let Some(v) = s.vessels.get_mut(&vessel_id)
+                    && let Some(cargo_entry) = v.cargo.get_mut(block_index)
+                    && let Some(cell) = v.body.blocks.get_mut(block_index)
+                    && let Some((new_state, active_now, snd, pitch)) =
+                        toggle_onboard_block_state(&cell.id, &cargo_entry.state)
+                {
+                    let local = cell.local;
+                    let cell_id = cell.id.clone();
+                    cargo_entry.state = new_state.clone();
+                    if matches!(
+                        cell_id.as_str(),
+                        "minecraft:lever" | "simulated:throttle_lever"
+                    ) || cell_id.ends_with("_button")
+                    {
+                        cell.powered = active_now;
+                    }
+                    let parsed = CreateState::parse(&new_state);
+                    if cell_id.ends_with("_door")
+                        && let Some(half) = parsed.get("half")
+                    {
+                        let partner_y = if half == "upper" {
+                            local[1] - 1
+                        } else {
+                            local[1] + 1
+                        };
+                        let partner_pos = [local[0], partner_y, local[2]];
+                        if let Some(j) = v
+                            .body
+                            .blocks
+                            .iter()
+                            .position(|b| b.local == partner_pos && b.id == cell_id)
+                            && let Some(pc) = v.cargo.get_mut(j)
+                        {
+                            let mut pst = CreateState::parse(&pc.state);
+                            pst.set("open", if active_now { "true" } else { "false" });
+                            pc.state = pst.text();
+                        }
+                    }
+                    world_pt = v.body.local_to_world([
+                        f64::from(local[0]) + 0.5,
+                        f64::from(local[1]) + 0.5,
+                        f64::from(local[2]) + 0.5,
+                    ]);
+                    v.hull = None;
+                    sound_name = snd;
+                    sound_pitch = pitch;
+                    snap_out = Some(v.snapshot(grabber));
+                }
+            }
+            if let Some(snap) = snap_out {
+                if let Some(level) = host.level(&dim) {
+                    let _ = level.play_sound(
+                        host,
+                        sound_name,
+                        world_pt,
+                        SoundSource::Blocks,
+                        0.7,
+                        sound_pitch,
+                    );
+                }
+                broadcast_msg(host, &ServerMsg::Snapshot(snap));
                 true
             } else {
                 false
@@ -1596,15 +1695,18 @@ pub(crate) fn level_tick(host: &mut dyn ServerHost, level: mod_api::LevelRef) {
             active.telemetry = v.telemetry;
 
             let pos_delta = v_len(v_sub(active.body.position, active.last_broadcast_pos));
-            let ori_delta = (0..4)
-                .map(|i| (active.body.orientation[i] - active.last_broadcast_ori[i]).abs())
-                .fold(0.0_f64, f64::max);
+            let ori_dot = (0..4)
+                .map(|i| active.body.orientation[i] * active.last_broadcast_ori[i])
+                .sum::<f64>()
+                .abs()
+                .min(1.0);
+            let ori_delta = 1.0 - ori_dot;
             let prop_delta = (active.body.propeller_angle - active.last_broadcast_prop).abs();
             let grab_changed = active.last_broadcast_grab != v.grabbed_by;
             let vel_len = v_len(active.body.velocity);
             let due_heartbeat = tick.saturating_sub(active.last_broadcast_tick) >= 40;
             if pos_delta > 1e-4
-                || ori_delta > 1e-4
+                || ori_delta > 1e-6
                 || prop_delta > 1e-3
                 || vel_len > 1e-2
                 || grab_changed
@@ -1730,6 +1832,169 @@ fn find_land_vessel(player_uuid: u128, dim: &str, player_pos: Option<Vec3>) -> O
         .map(|v| v.body.id)
 }
 
+pub(crate) fn resize_glue_zone(
+    zone: [Pos; 2],
+    axis: usize,
+    positive: bool,
+    delta: i32,
+) -> Option<[Pos; 2]> {
+    if axis >= 3 || delta == 0 {
+        return None;
+    }
+    let step = delta.signum();
+    let mut lo = [0, 1, 2].map(|i| zone[0][i].min(zone[1][i]));
+    let mut hi = [0, 1, 2].map(|i| zone[0][i].max(zone[1][i]));
+    if positive {
+        hi[axis] += step;
+    } else {
+        lo[axis] -= step;
+    }
+    let span = hi[axis] - lo[axis] + 1;
+    if !(1..=32).contains(&span) {
+        return None;
+    }
+    Some([lo, hi])
+}
+
+pub(crate) fn toggle_onboard_block_state(
+    block_id: &str,
+    state_str: &str,
+) -> Option<(String, bool, &'static str, f32)> {
+    let mut st = CreateState::parse(state_str);
+    if matches!(
+        block_id,
+        "minecraft:lever" | "simulated:throttle_lever"
+    ) || block_id.ends_with("_button")
+    {
+        let next = !st.flag("powered");
+        st.set("powered", if next { "true" } else { "false" });
+        return Some((
+            st.text(),
+            next,
+            "minecraft:block.lever.click",
+            if next { 0.65 } else { 0.5 },
+        ));
+    }
+    if !matches!(block_id, "minecraft:iron_door" | "minecraft:iron_trapdoor")
+        && (block_id.ends_with("_door")
+            || block_id.ends_with("_trapdoor")
+            || block_id.ends_with("_fence_gate"))
+    {
+        let next = !st.flag("open");
+        st.set("open", if next { "true" } else { "false" });
+        let snd = if next {
+            "minecraft:block.wooden_door.open"
+        } else {
+            "minecraft:block.wooden_door.close"
+        };
+        return Some((st.text(), next, snd, 1.0));
+    }
+    if matches!(block_id, "minecraft:redstone_lamp" | "minecraft:copper_bulb") {
+        let next = !st.flag("lit");
+        st.set("lit", if next { "true" } else { "false" });
+        return Some((
+            st.text(),
+            next,
+            "minecraft:block.lever.click",
+            if next { 1.1 } else { 0.8 },
+        ));
+    }
+    None
+}
+
+fn on_glue_resize(host: &mut dyn ServerHost, player_uuid: u128, scroll_dir: f32) {
+    if scroll_dir.abs() < 0.1 {
+        return;
+    }
+    let Some(player) = host.player(player_uuid) else { return };
+    if !crate::glue::holding(host, player) {
+        return;
+    }
+    let dim = player_dim(host, player);
+    let Some((eye, look)) = crate::interact::player_eye_and_look(&*host, player) else {
+        return;
+    };
+    let mut axis = 0_usize;
+    if look[1].abs() > look[axis].abs() {
+        axis = 1;
+    }
+    if look[2].abs() > look[axis].abs() {
+        axis = 2;
+    }
+    let positive = look[axis] >= 0.0;
+    let delta = if scroll_dir > 0.0 { 1 } else { -1 };
+
+    let mut updated_info: Option<([Pos; 2], [i32; 3])> = None;
+    let mut blocked_save = false;
+    {
+        let mut s = lock();
+        if !s.loaded {
+            blocked_save = true;
+        } else if let Some(zones) = s.glued_boxes.get_mut(&dim) {
+            // Find the zone along look ray (sampling 0.5..=8.0) or nearest zone center within 7 blocks.
+            let mut target_idx: Option<usize> = None;
+            for step in 1..=16 {
+                let d = f64::from(step) * 0.5;
+                let cell = [
+                    (eye[0] + look[0] * d).floor() as i32,
+                    (eye[1] + look[1] * d).floor() as i32,
+                    (eye[2] + look[2] * d).floor() as i32,
+                ];
+                if let Some(i) = zones
+                    .iter()
+                    .rposition(|[a, b]| GlueBox::span(*a, *b).contains(cell))
+                {
+                    target_idx = Some(i);
+                    break;
+                }
+            }
+            if target_idx.is_none() {
+                target_idx = zones
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, [a, b])| {
+                        let c = [0, 1, 2].map(|k| (f64::from(a[k] + b[k]) + 1.0) * 0.5);
+                        let dist = v_len(v_sub(c, eye));
+                        (dist <= 7.5).then_some((i, dist))
+                    })
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|(i, _)| i);
+            }
+            if let Some(idx) = target_idx
+                && let Some(resized) = resize_glue_zone(zones[idx], axis, positive, delta)
+            {
+                zones[idx] = resized;
+                let dims = [0, 1, 2].map(|k| resized[1][k] - resized[0][k] + 1);
+                updated_info = Some((resized, dims));
+            }
+        }
+    }
+    if blocked_save {
+        tell_error(host, player_uuid, error("save"));
+        return;
+    }
+    if let Some(([lo, hi], dims)) = updated_info {
+        let mid = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2);
+        if let Some(level) = host.level(&dim) {
+            crate::glue::effect(host, level, mid);
+            let _ = level.play_sound(
+                host,
+                "minecraft:block.honey_block.slide",
+                [f64::from(mid[0]) + 0.5, f64::from(mid[1]) + 0.5, f64::from(mid[2]) + 0.5],
+                SoundSource::Blocks,
+                0.7,
+                if delta > 0 { 1.15 } else { 0.85 },
+            );
+        }
+        send_glue_view(host, player_uuid);
+        tell(
+            host,
+            player_uuid,
+            &format!("Zona Honey Glue diubah ke {}x{}x{} blok.", dims[0], dims[1], dims[2]),
+        );
+    }
+}
+
 #[cfg(test)]
 static TEST_STATE: Mutex<()> = Mutex::new(());
 
@@ -1800,5 +2065,35 @@ mod tests {
         aeronautics_physics::step_vessels_with_drives(&mut bodies, &[drive], 0.05, &floor);
         assert!(body.velocity[0] > 5.0 && body.position[0] > 0.2);
         assert!(body.position[1] >= 63.9);
+    }
+
+    #[test]
+    fn honey_glue_zone_resize_expands_shrinks_and_clamps() {
+        let z = [[0, 64, 0], [1, 65, 1]];
+        let bigger = resize_glue_zone(z, 0, true, 1).expect("expand +X");
+        assert_eq!(bigger, [[0, 64, 0], [2, 65, 1]]);
+        let smaller = resize_glue_zone(bigger, 0, true, -1).expect("shrink +X");
+        assert_eq!(smaller, z);
+        // Shrinking a 1-block thin axis below 1 is refused cleanly.
+        assert!(resize_glue_zone([[0, 64, 0], [0, 64, 0]], 1, false, -1).is_none());
+        // Growing past 32 blocks per side is refused cleanly.
+        assert!(resize_glue_zone([[0, 64, 0], [31, 64, 0]], 0, true, 1).is_none());
+    }
+
+    #[test]
+    fn onboard_toggle_flips_lever_door_and_lamp_states() {
+        let (s1, on, _, _) =
+            toggle_onboard_block_state("minecraft:lever", "minecraft:lever[face=floor,facing=north,powered=false]")
+                .expect("lever toggles");
+        assert!(on && s1.contains("powered=true"));
+        let (s2, open, _, _) =
+            toggle_onboard_block_state("minecraft:oak_door", "minecraft:oak_door[facing=east,half=lower,open=false]")
+                .expect("door toggles");
+        assert!(open && s2.contains("open=true"));
+        let (s3, lit, _, _) =
+            toggle_onboard_block_state("minecraft:redstone_lamp", "minecraft:redstone_lamp[lit=false]")
+                .expect("lamp toggles");
+        assert!(lit && s3.contains("lit=true"));
+        assert!(toggle_onboard_block_state("minecraft:iron_door", "minecraft:iron_door[open=false]").is_none());
     }
 }

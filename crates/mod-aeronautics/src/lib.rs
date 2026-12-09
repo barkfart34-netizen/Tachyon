@@ -16,11 +16,11 @@ use std::sync::{Arc, LazyLock, Mutex};
 use aeronautics_physics::PilotInput;
 use mod_api::{
     ClientHost, ClientTickPostEvent, Flow, Hooks, HostSide, IPayloadContext, IPayloadHandler,
-    InputKeyEvent, KeyAction, MovementInputEvent, PayloadBytes, PayloadContextError,
-    PayloadDirection, PayloadHandleError, PayloadId, PlayerLoggedInEvent, PlayerLoggedOutEvent,
-    RegisterCommandsEvent, Registrar, RegistrationContext, RenderGuiPostEvent, RightClickBlockEvent,
-    RightClickItemEvent, RunModCommandEvent, ServerHost, ServerStoppedEvent, ServerStoppingEvent,
-    SubmitCustomGeometryEvent,
+    InputKeyEvent, KeyAction, MouseScrollingEvent, MovementInputEvent, PayloadBytes,
+    PayloadContextError, PayloadDirection, PayloadHandleError, PayloadId, PlayerLoggedInEvent,
+    PlayerLoggedOutEvent, RegisterCommandsEvent, Registrar, RegistrationContext,
+    RenderGuiPostEvent, RightClickBlockEvent, RightClickItemEvent, RunModCommandEvent,
+    ServerHost, ServerStoppedEvent, ServerStoppingEvent, SubmitCustomGeometryEvent,
 };
 
 pub const ID: &str = "tachyon_aeronautics";
@@ -292,6 +292,28 @@ impl Hooks for Mod {
         if event.action != KeyAction::Press || !host.playing() {
             return;
         }
+        if solid::local_pilot_vessel_id().is_none()
+            && host.local_player().is_some_and(|p| glue::holding(host, p))
+            && let Some(delta) = match event.key {
+                "key.keyboard.right.bracket" => Some(1.0_f32),
+                "key.keyboard.left.bracket" => Some(-1.0_f32),
+                _ => None,
+            }
+        {
+            let pkt = net::PilotPacket {
+                vessel_id: 0,
+                input: PilotInput {
+                    throttle: delta,
+                    ..PilotInput::default()
+                },
+                action: net::ACTION_GLUE_RESIZE,
+            };
+            let _ = host.send_payload_to_server(
+                &PayloadId(net::PAYLOAD_ID.to_owned()),
+                PayloadBytes(pkt.encode()),
+            );
+            return;
+        }
         let action = match event.key {
             "key.keyboard.v" => Some((solid::local_pilot_vessel_id().unwrap_or(0), net::ACTION_TOGGLE_PILOT)),
             "key.keyboard.right.bracket" => solid::local_pilot_vessel_id().map(|id| (id, net::ACTION_BURNER_UP)),
@@ -312,7 +334,32 @@ impl Hooks for Mod {
         }
     }
 
+    fn mouse_scrolling(&self, host: &mut dyn ClientHost, event: &mut MouseScrollingEvent) -> Flow {
+        if !host.playing() || event.scroll[1] == 0.0 {
+            return Flow::Continue;
+        }
+        let ctrl = host.is_key_down("key.keyboard.left.control")
+            || host.is_key_down("key.keyboard.right.control");
+        if ctrl && host.local_player().is_some_and(|p| glue::holding(host, p)) {
+            let pkt = net::PilotPacket {
+                vessel_id: 0,
+                input: PilotInput {
+                    throttle: event.scroll[1].signum() as f32,
+                    ..PilotInput::default()
+                },
+                action: net::ACTION_GLUE_RESIZE,
+            };
+            let _ = host.send_payload_to_server(
+                &PayloadId(net::PAYLOAD_ID.to_owned()),
+                PayloadBytes(pkt.encode()),
+            );
+            return Flow::Cancel;
+        }
+        Flow::Continue
+    }
+
     fn client_tick_post(&self, host: &mut dyn ClientHost, _event: &mut ClientTickPostEvent) {
+        solid::client_tick();
         glue::tick(host);
         let Some(vid) = solid::local_pilot_vessel_id() else {
             PENDING_DISMOUNT.store(false, Ordering::Relaxed);

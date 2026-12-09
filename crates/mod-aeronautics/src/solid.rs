@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 use aeronautics_physics::math::{
-    Quat, Vec3, quat_rotate, quat_rotate_inv, quat_slerp, v_add, v_sub,
+    Quat, Vec3, quat_canonical, quat_rotate, quat_rotate_inv, quat_slerp, v_add, v_len, v_sub,
 };
 use aeronautics_physics::{BlockRole, WheelVisualState};
 pub use aeronautics_physics::{Facing, TireKind};
@@ -26,11 +26,22 @@ pub(crate) struct ClientVessel {
     pub prev_orientation: Quat,
     pub prev_propeller_angle: f32,
     pub prev_wheel_visuals: Vec<WheelVisualState>,
+    pub render_position: Vec3,
+    pub render_orientation: Quat,
+    pub render_propeller_angle: f32,
+    pub render_wheel_visuals: Vec<WheelVisualState>,
+    pub target_position: Vec3,
+    pub target_orientation: Quat,
+    pub target_propeller_angle: f32,
+    pub target_wheel_visuals: Vec<WheelVisualState>,
+    pub lerp_steps: u8,
     hull: Arc<Hull>,
     // An established rider consumes all pose changes since their last movement tick.
     carry_from: Option<(Vec3, Quat)>,
     supported_at: Option<Vec3>,
 }
+
+const TELEPORT_SNAP_DISTANCE: f64 = 12.0;
 
 /// Interpolated vessel snapshot exported for `horizon-client` textured 6-DOF block rendering.
 #[derive(Clone, Debug)]
@@ -84,9 +95,9 @@ pub fn render_vessels(dimension: &str, partial: f64) -> Vec<RenderVessel> {
         .filter(|v| v.snapshot.dimension == dimension)
         .map(|v| {
             let (position, orientation) = interpolated_pose(v, partial);
-            let propeller_angle = lerp_angle(v.prev_propeller_angle, v.snapshot.propeller_angle, t);
+            let propeller_angle = lerp_angle(v.prev_propeller_angle, v.render_propeller_angle, t);
             let wheel_visuals =
-                interpolate_wheels(&v.prev_wheel_visuals, &v.snapshot.wheel_visuals, t);
+                interpolate_wheels(&v.prev_wheel_visuals, &v.render_wheel_visuals, t);
             RenderVessel {
                 id: v.snapshot.id,
                 position,
@@ -138,7 +149,7 @@ pub(crate) fn local_grab_info() -> Option<(u64, usize)> {
     map.get(&id).map(|v| (id, v.blocks.len()))
 }
 
-pub(crate) fn apply_snapshot(snap: VesselSnapshot) {
+pub(crate) fn apply_snapshot(mut snap: VesselSnapshot) {
     if !vec_finite_safe(&snap.position)
         || !vec_finite_safe(&snap.velocity)
         || !snap.orientation.iter().all(|v| v.is_finite())
@@ -146,6 +157,7 @@ pub(crate) fn apply_snapshot(snap: VesselSnapshot) {
     {
         return;
     }
+    snap.orientation = quat_canonical(snap.orientation);
     if snap.pilot_uuid.is_none() && LOCAL_PILOT_VESSEL.load(Ordering::Relaxed) == snap.id {
         LOCAL_PILOT_VESSEL.store(0, Ordering::Relaxed);
     }
@@ -154,21 +166,6 @@ pub(crate) fn apply_snapshot(snap: VesselSnapshot) {
     }
 
     let mut map = vessels();
-    let (prev_position, prev_orientation, prev_propeller_angle, prev_wheel_visuals) =
-        match map.get(&snap.id) {
-            Some(prev) => (
-                prev.snapshot.position,
-                prev.snapshot.orientation,
-                prev.snapshot.propeller_angle,
-                prev.snapshot.wheel_visuals.clone(),
-            ),
-            None => (
-                snap.position,
-                snap.orientation,
-                snap.propeller_angle,
-                snap.wheel_visuals.clone(),
-            ),
-        };
     let unchanged_blocks = map
         .get(&snap.id)
         .filter(|old| old.snapshot.blocks == snap.blocks);
@@ -178,11 +175,74 @@ pub(crate) fn apply_snapshot(snap: VesselSnapshot) {
     let blocks = unchanged_blocks
         .map(|old| Arc::clone(&old.blocks))
         .unwrap_or_else(|| Arc::new(snap.blocks.clone()));
-    let supported_at = map.get(&snap.id).and_then(|old| old.supported_at);
-    let carry_from = map.get(&snap.id).map(|old| {
-        old.carry_from.filter(|_| supported_at.is_some())
-            .unwrap_or((prev_position, prev_orientation))
-    });
+    let (
+        prev_position,
+        prev_orientation,
+        prev_propeller_angle,
+        prev_wheel_visuals,
+        render_position,
+        render_orientation,
+        render_propeller_angle,
+        render_wheel_visuals,
+        lerp_steps,
+        supported_at,
+        carry_from,
+    ) = match map.get(&snap.id) {
+        Some(old) => {
+            let snap_far = v_len(v_sub(snap.position, old.render_position)) > TELEPORT_SNAP_DISTANCE;
+            let supported = old.supported_at;
+            let carry = old
+                .carry_from
+                .filter(|_| supported.is_some())
+                .unwrap_or((old.snapshot.position, old.snapshot.orientation));
+            if snap_far {
+                (
+                    snap.position,
+                    snap.orientation,
+                    snap.propeller_angle,
+                    snap.wheel_visuals.clone(),
+                    snap.position,
+                    snap.orientation,
+                    snap.propeller_angle,
+                    snap.wheel_visuals.clone(),
+                    0,
+                    supported,
+                    Some(carry),
+                )
+            } else {
+                (
+                    old.prev_position,
+                    old.prev_orientation,
+                    old.prev_propeller_angle,
+                    old.prev_wheel_visuals.clone(),
+                    old.render_position,
+                    old.render_orientation,
+                    old.render_propeller_angle,
+                    old.render_wheel_visuals.clone(),
+                    1,
+                    supported,
+                    Some(carry),
+                )
+            }
+        }
+        None => (
+            snap.position,
+            snap.orientation,
+            snap.propeller_angle,
+            snap.wheel_visuals.clone(),
+            snap.position,
+            snap.orientation,
+            snap.propeller_angle,
+            snap.wheel_visuals.clone(),
+            0,
+            None,
+            None,
+        ),
+    };
+    let target_position = snap.position;
+    let target_orientation = snap.orientation;
+    let target_propeller_angle = snap.propeller_angle;
+    let target_wheel_visuals = snap.wheel_visuals.clone();
     map.insert(
         snap.id,
         ClientVessel {
@@ -192,6 +252,15 @@ pub(crate) fn apply_snapshot(snap: VesselSnapshot) {
             prev_orientation,
             prev_propeller_angle,
             prev_wheel_visuals,
+            render_position,
+            render_orientation,
+            render_propeller_angle,
+            render_wheel_visuals,
+            target_position,
+            target_orientation,
+            target_propeller_angle,
+            target_wheel_visuals,
+            lerp_steps,
             hull,
             carry_from,
             supported_at,
@@ -199,7 +268,7 @@ pub(crate) fn apply_snapshot(snap: VesselSnapshot) {
     );
 }
 
-pub(crate) fn apply_pose_update(upd: VesselPoseUpdate) {
+pub(crate) fn apply_pose_update(mut upd: VesselPoseUpdate) {
     if !vec_finite_safe(&upd.position)
         || !vec_finite_safe(&upd.velocity)
         || !upd.orientation.iter().all(|v| v.is_finite())
@@ -207,19 +276,17 @@ pub(crate) fn apply_pose_update(upd: VesselPoseUpdate) {
     {
         return;
     }
+    upd.orientation = quat_canonical(upd.orientation);
     if upd.grabbed_by.is_none() && LOCAL_GRAB_VESSEL.load(Ordering::Relaxed) == upd.id {
         LOCAL_GRAB_VESSEL.store(0, Ordering::Relaxed);
     }
     let mut map = vessels();
     let Some(v) = map.get_mut(&upd.id) else { return };
-    v.prev_position = v.snapshot.position;
-    v.prev_orientation = v.snapshot.orientation;
-    v.prev_propeller_angle = v.snapshot.propeller_angle;
-    v.prev_wheel_visuals = std::mem::replace(&mut v.snapshot.wheel_visuals, upd.wheel_visuals);
     if v.supported_at.is_some() {
-        v.carry_from.get_or_insert((v.prev_position, v.prev_orientation));
+        v.carry_from
+            .get_or_insert((v.snapshot.position, v.snapshot.orientation));
     } else {
-        v.carry_from = Some((v.prev_position, v.prev_orientation));
+        v.carry_from = Some((v.snapshot.position, v.snapshot.orientation));
     }
     v.snapshot.position = upd.position;
     v.snapshot.velocity = upd.velocity;
@@ -230,6 +297,66 @@ pub(crate) fn apply_pose_update(upd: VesselPoseUpdate) {
     v.snapshot.propeller_angle = upd.propeller_angle;
     v.snapshot.grabbed_by = upd.grabbed_by;
     v.snapshot.telemetry = upd.telemetry;
+    v.snapshot.wheel_visuals = upd.wheel_visuals.clone();
+
+    v.target_position = upd.position;
+    v.target_orientation = upd.orientation;
+    v.target_propeller_angle = upd.propeller_angle;
+    v.target_wheel_visuals = upd.wheel_visuals;
+    if v_len(v_sub(v.target_position, v.render_position)) > TELEPORT_SNAP_DISTANCE {
+        v.prev_position = v.target_position;
+        v.prev_orientation = v.target_orientation;
+        v.prev_propeller_angle = v.target_propeller_angle;
+        v.prev_wheel_visuals = v.target_wheel_visuals.clone();
+        v.render_position = v.target_position;
+        v.render_orientation = v.target_orientation;
+        v.render_propeller_angle = v.target_propeller_angle;
+        v.render_wheel_visuals = v.target_wheel_visuals.clone();
+        v.lerp_steps = 0;
+    } else {
+        v.lerp_steps = 1;
+    }
+}
+
+/// Advances monotonic render interpolation once per client tick (`prev = render; render -> target`).
+/// Keeping `prev` tick-locked prevents sawtooth backward-teleport flicker when resting or between packets.
+pub fn client_tick() {
+    let mut map = vessels();
+    for v in map.values_mut() {
+        v.prev_position = v.render_position;
+        v.prev_orientation = v.render_orientation;
+        v.prev_propeller_angle = v.render_propeller_angle;
+        v.prev_wheel_visuals = v.render_wheel_visuals.clone();
+
+        if v.lerp_steps == 0 {
+            continue;
+        }
+        if v_len(v_sub(v.target_position, v.render_position)) > TELEPORT_SNAP_DISTANCE {
+            v.prev_position = v.target_position;
+            v.prev_orientation = v.target_orientation;
+            v.prev_propeller_angle = v.target_propeller_angle;
+            v.prev_wheel_visuals = v.target_wheel_visuals.clone();
+            v.render_position = v.target_position;
+            v.render_orientation = v.target_orientation;
+            v.render_propeller_angle = v.target_propeller_angle;
+            v.render_wheel_visuals = v.target_wheel_visuals.clone();
+            v.lerp_steps = 0;
+            continue;
+        }
+        let frac = 1.0 / f64::from(v.lerp_steps);
+        let frac32 = frac as f32;
+        v.render_position = [
+            v.render_position[0] + (v.target_position[0] - v.render_position[0]) * frac,
+            v.render_position[1] + (v.target_position[1] - v.render_position[1]) * frac,
+            v.render_position[2] + (v.target_position[2] - v.render_position[2]) * frac,
+        ];
+        v.render_orientation = quat_slerp(v.render_orientation, v.target_orientation, frac);
+        v.render_propeller_angle =
+            lerp_angle(v.render_propeller_angle, v.target_propeller_angle, frac32);
+        v.render_wheel_visuals =
+            interpolate_wheels(&v.render_wheel_visuals, &v.target_wheel_visuals, frac32);
+        v.lerp_steps -= 1;
+    }
 }
 
 pub(crate) fn remove_vessel(id: u64) {
@@ -263,11 +390,11 @@ pub(crate) fn snapshot_for_render(dimension: &str) -> Vec<ClientVessel> {
 pub(crate) fn interpolated_pose(v: &ClientVessel, partial: f64) -> (Vec3, Quat) {
     let t = partial.clamp(0.0, 1.0);
     let pos = [
-        v.prev_position[0] + (v.snapshot.position[0] - v.prev_position[0]) * t,
-        v.prev_position[1] + (v.snapshot.position[1] - v.prev_position[1]) * t,
-        v.prev_position[2] + (v.snapshot.position[2] - v.prev_position[2]) * t,
+        v.prev_position[0] + (v.render_position[0] - v.prev_position[0]) * t,
+        v.prev_position[1] + (v.render_position[1] - v.prev_position[1]) * t,
+        v.prev_position[2] + (v.render_position[2] - v.prev_position[2]) * t,
     ];
-    let ori = quat_slerp(v.prev_orientation, v.snapshot.orientation, t);
+    let ori = quat_slerp(v.prev_orientation, v.render_orientation, t);
     (pos, ori)
 }
 
@@ -420,8 +547,11 @@ mod tests {
     use crate::net::{RenderBlock, encode_role};
     use aeronautics_physics::{Facing, IDENTITY_QUAT, StepTelemetry};
 
+    static SOLID_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn standing_on_vessel_deck_carries_player_with_vessel() {
+        let _guard = SOLID_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         clear();
         let snap1 = VesselSnapshot {
             id: 1,
@@ -491,6 +621,7 @@ mod tests {
 
     #[test]
     fn pose_update_preserves_blocks_arc_and_rejects_non_finite() {
+        let _guard = SOLID_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         clear();
         let snap = VesselSnapshot {
             id: 5,
@@ -539,6 +670,7 @@ mod tests {
                 ..StepTelemetry::default()
             },
         });
+        client_tick();
         let rendered = render_vessels("minecraft:overworld", 1.0);
         assert_eq!(rendered.len(), 1);
         assert_eq!(rendered[0].position, [3.0, 66.0, 4.0]);
@@ -558,7 +690,112 @@ mod tests {
             wheel_visuals: Vec::new(),
             telemetry: StepTelemetry::default(),
         });
+        client_tick();
         assert_eq!(render_vessels("minecraft:overworld", 1.0)[0].position, [3.0, 66.0, 4.0]);
+        clear();
+    }
+
+    #[test]
+    fn resting_vessel_never_jumps_backward_when_updates_stop() {
+        let _guard = SOLID_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        clear();
+        let make_snap = |x: f64| VesselSnapshot {
+            id: 9,
+            dimension: "minecraft:overworld".into(),
+            position: [x, 64.0, 0.0],
+            velocity: [0.0; 3],
+            orientation: IDENTITY_QUAT,
+            angular_velocity: [0.0; 3],
+            center_of_mass: [0.5, 0.5, 0.5],
+            engine_rpm: 0.0,
+            burner_heat: 0,
+            pilot_uuid: None,
+            pilot_seat: None,
+            grabbed_by: None,
+            propeller_angle: 0.0,
+            wheel_visuals: Vec::new(),
+            telemetry: StepTelemetry::default(),
+            blocks: vec![RenderBlock {
+                state: None,
+                local: [0, 0, 0],
+                block_id: "minecraft:oak_planks".into(),
+                role_code: encode_role(BlockRole::Hull),
+                facing: Facing::North,
+                rgb: 0xAA_AAAA,
+                tire: None,
+                shape: None,
+            }],
+        };
+        apply_snapshot(make_snap(0.0));
+        apply_pose_update(VesselPoseUpdate {
+            id: 9,
+            position: [1.0, 64.0, 0.0],
+            velocity: [0.0; 3],
+            orientation: IDENTITY_QUAT,
+            angular_velocity: [0.0; 3],
+            engine_rpm: 0.0,
+            burner_heat: 0,
+            propeller_angle: 0.0,
+            grabbed_by: None,
+            wheel_visuals: Vec::new(),
+            telemetry: StepTelemetry::default(),
+        });
+        client_tick();
+        let mid = render_vessels("minecraft:overworld", 0.5)[0].position[0];
+        assert!((mid - 0.5).abs() < 1e-6);
+
+        // Next tick with NO network packet (e.g., server resting sleep): must lock cleanly at 1.0.
+        client_tick();
+        let at_0 = render_vessels("minecraft:overworld", 0.0)[0].position[0];
+        let at_1 = render_vessels("minecraft:overworld", 1.0)[0].position[0];
+        assert!((at_0 - 1.0).abs() < 1e-6);
+        assert!((at_1 - 1.0).abs() < 1e-6);
+        clear();
+    }
+
+    #[test]
+    fn multiple_packets_in_one_tick_never_jump_backward() {
+        let _guard = SOLID_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        clear();
+        let mut snap = VesselSnapshot {
+            id: 11,
+            dimension: "minecraft:overworld".into(),
+            position: [0.0, 64.0, 0.0],
+            velocity: [1.0, 0.0, 0.0],
+            orientation: IDENTITY_QUAT,
+            angular_velocity: [0.0; 3],
+            center_of_mass: [0.5, 0.5, 0.5],
+            engine_rpm: 0.0,
+            burner_heat: 0,
+            pilot_uuid: None,
+            pilot_seat: None,
+            grabbed_by: None,
+            propeller_angle: 0.0,
+            wheel_visuals: Vec::new(),
+            telemetry: StepTelemetry::default(),
+            blocks: Vec::new(),
+        };
+        apply_snapshot(snap.clone());
+        for x in [0.4, 0.9] {
+            snap.position[0] = x;
+            apply_pose_update(VesselPoseUpdate {
+                id: 11,
+                position: snap.position,
+                velocity: [1.0, 0.0, 0.0],
+                orientation: IDENTITY_QUAT,
+                angular_velocity: [0.0; 3],
+                engine_rpm: 0.0,
+                burner_heat: 0,
+                propeller_angle: 0.0,
+                grabbed_by: None,
+                wheel_visuals: Vec::new(),
+                telemetry: StepTelemetry::default(),
+            });
+            // Before client_tick(), mid-tick arrival must never regress partial=1.0 back toward 0.4.
+            assert_eq!(render_vessels("minecraft:overworld", 1.0)[0].position[0], 0.0);
+        }
+        client_tick();
+        assert!((render_vessels("minecraft:overworld", 1.0)[0].position[0] - 0.9).abs() < 1e-6);
         clear();
     }
 }

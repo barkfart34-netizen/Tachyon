@@ -50,6 +50,7 @@ pub(crate) fn tick_vessel_fx(
 
     let mut burner_count = 0_usize;
     let mut prop_count = 0_usize;
+    let mut first_prop_world: Option<[f64; 3]> = None;
     for cell in &body.blocks {
         let role = catalog::classify(&cell.id).role;
         match role {
@@ -82,7 +83,7 @@ pub(crate) fn tick_vessel_fx(
                     );
                 }
                 if burner_count == 1 && (tick + body.id) % 24 == 0 {
-                    level.play_sound(
+                    let _ = level.play_sound(
                         host,
                         "minecraft:block.campfire.crackle",
                         world,
@@ -103,6 +104,9 @@ pub(crate) fn tick_vessel_fx(
                         f64::from(cell.local[1]) + 0.5 - back[1] * 0.85,
                         f64::from(cell.local[2]) + 0.5 - back[2] * 0.85,
                     ]);
+                    if first_prop_world.is_none() {
+                        first_prop_world = Some(world);
+                    }
                     let opts = ParticleOptions::simple(cloud_key);
                     level.send_particles(host, &opts, None, world, [0.15, 0.15, 0.15], 0.01, 1);
                 }
@@ -111,23 +115,61 @@ pub(crate) fn tick_vessel_fx(
         }
     }
 
-    if v_len(body.velocity) > 2.0 {
+    let rpm_abs = body.engine_rpm.abs();
+    if let Some(world) = first_prop_world
+        && rpm_abs > 16.0
+        && (tick + body.id) % 12 == 0
+    {
+        let vol = (0.18 + rpm_abs / 260.0).clamp(0.18, 0.48);
+        let pitch = (0.72 + rpm_abs / 150.0).clamp(0.72, 1.55);
+        let _ = level.play_sound(
+            host,
+            "minecraft:entity.phantom.flap",
+            world,
+            SoundSource::Blocks,
+            vol,
+            pitch,
+        );
+    }
+
+    let speed = v_len(body.velocity);
+    if speed > 1.5 {
         let mut wheel_count = 0_usize;
+        let mut first_wheel_world: Option<[f64; 3]> = None;
         for wv in &body.wheel_visuals {
             if !wv.grounded || wheel_count >= 4 {
                 continue;
             }
             wheel_count += 1;
-            if let Some(&smoke_key) = SMOKE.get() {
-                let drop = f64::from(wv.rest_length - wv.compression);
-                let world = body.local_to_world([
-                    f64::from(wv.local[0]) + 0.5,
-                    f64::from(wv.local[1]) + 0.5 - drop,
-                    f64::from(wv.local[2]) + 0.5,
-                ]);
+            let drop = f64::from(wv.rest_length - wv.compression);
+            let world = body.local_to_world([
+                f64::from(wv.local[0]) + 0.5,
+                f64::from(wv.local[1]) + 0.5 - drop,
+                f64::from(wv.local[2]) + 0.5,
+            ]);
+            if first_wheel_world.is_none() {
+                first_wheel_world = Some(world);
+            }
+            if speed > 2.0
+                && let Some(&smoke_key) = SMOKE.get()
+            {
                 let opts = ParticleOptions::simple(smoke_key);
                 level.send_particles(host, &opts, None, world, [0.18, 0.05, 0.18], 0.01, 1);
             }
+        }
+        if let Some(world) = first_wheel_world
+            && (tick + body.id) % 12 == 0
+        {
+            let vol = (speed as f32 / 14.0).clamp(0.15, 0.5);
+            let pitch = (0.75 + speed as f32 * 0.04).clamp(0.75, 1.35);
+            let _ = level.play_sound(
+                host,
+                "minecraft:block.gravel.step",
+                world,
+                SoundSource::Blocks,
+                vol,
+                pitch,
+            );
         }
     }
 }

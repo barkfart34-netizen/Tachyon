@@ -141,6 +141,20 @@ pub fn quat_normalize(q: Quat) -> Quat {
     }
 }
 
+/// Normalizes a quaternion and maps antipodal double-cover `-q` into one canonical hemisphere.
+pub fn quat_canonical(q: Quat) -> Quat {
+    let q = quat_normalize(q);
+    let flip = q[0] < 0.0
+        || (q[0] == 0.0
+            && (q[1] < 0.0
+                || (q[1] == 0.0 && (q[2] < 0.0 || (q[2] == 0.0 && q[3] < 0.0)))));
+    if flip {
+        [-q[0], -q[1], -q[2], -q[3]]
+    } else {
+        q
+    }
+}
+
 /// Hamilton product `a * b`.
 pub fn quat_mul(a: Quat, b: Quat) -> Quat {
     [

@@ -2182,6 +2182,39 @@ impl Game<'_> {
     /// `Level.canHaveWeather`, from the level's dimension type (sky light, no
     /// ceiling) and the End, which vanilla names by id. Every rain, thunder
     /// and lightning rule asks this, never the dimension's id.
+    fn sample_vessel_block_light(&self, pos: glam::DVec3) -> u8 {
+        let bx = pos.x.floor() as i32;
+        let by = pos.y.floor() as i32;
+        let bz = pos.z.floor() as i32;
+        let center = self.world.light(bx, by, bz);
+        let mut sky = center >> 4;
+        let mut block = center & 15;
+        let fx = pos.x - f64::from(bx);
+        let fy = pos.y - f64::from(by);
+        let fz = pos.z - f64::from(bz);
+        let near_boundary = fx < 0.25
+            || fx > 0.75
+            || fy < 0.25
+            || fy > 0.75
+            || fz < 0.25
+            || fz > 0.75;
+        if center == 0 || near_boundary {
+            for [dx, dy, dz] in [
+                [1, 0, 0],
+                [-1, 0, 0],
+                [0, 1, 0],
+                [0, -1, 0],
+                [0, 0, 1],
+                [0, 0, -1],
+            ] {
+                let n = self.world.light(bx + dx, by + dy, bz + dz);
+                sky = sky.max(n >> 4);
+                block = block.max(n & 15);
+            }
+        }
+        (sky << 4) | block
+    }
+
     fn aeronautics_vessel_geometry(
         &mut self,
         camera: glam::DVec3,
@@ -2201,32 +2234,47 @@ impl Game<'_> {
         self.mark_entity(out.len(), "minecraft:block_display");
         for vessel in vessels {
             let com = vessel.center_of_mass;
+            // Subtle per-vessel offset prevents coplanar Z-fighting against flush ground chunks or other vessels.
+            let jitter_x = ((vessel.id % 5) as f64 - 2.0) * 0.00025;
+            let jitter_y = 0.0014 + ((vessel.id % 3) as f64) * 0.0002;
+            let jitter_z = (((vessel.id / 5) % 5) as f64 - 2.0) * 0.00025;
             let cm_world = glam::DVec3::new(
-                vessel.position[0] + com[0],
-                vessel.position[1] + com[1],
-                vessel.position[2] + com[2],
+                vessel.position[0] + com[0] + jitter_x,
+                vessel.position[1] + com[1] + jitter_y,
+                vessel.position[2] + com[2] + jitter_z,
             );
-            let q = glam::Quat::from_xyzw(
-                vessel.orientation[1] as f32,
-                vessel.orientation[2] as f32,
-                vessel.orientation[3] as f32,
-                vessel.orientation[0] as f32,
+            let q_d = glam::DQuat::from_xyzw(
+                vessel.orientation[1],
+                vessel.orientation[2],
+                vessel.orientation[3],
+                vessel.orientation[0],
             )
             .normalize();
+            let q = q_d.as_quat();
             let vessel_mat = glam::Mat4::from_translation((cm_world - camera).as_vec3())
                 * glam::Mat4::from_quat(q);
             if !vessel_mat.is_finite() {
                 continue;
             }
-            let world_light = self.world.light(
-                cm_world.x.floor() as i32,
-                cm_world.y.floor() as i32,
-                cm_world.z.floor() as i32,
-            );
-            let light = horizon_client::block_entity_render::vertex_light(world_light);
             let fallback_state = self.pack.assets.registry.default_state("minecraft:oak_planks");
             let mut states = std::collections::HashMap::new();
+            let mut block_lights = std::collections::HashMap::new();
             for b in vessel.blocks.iter() {
+                let rel = glam::DVec3::new(
+                    b.local[0] as f64 + 0.5 - com[0],
+                    b.local[1] as f64 + 0.5 - com[1],
+                    b.local[2] as f64 + 0.5 - com[2],
+                );
+                let block_world = cm_world + q_d * rel;
+                let lkey = (
+                    block_world.x.floor() as i32,
+                    block_world.y.floor() as i32,
+                    block_world.z.floor() as i32,
+                );
+                let packed_light = *block_lights
+                    .entry(lkey)
+                    .or_insert_with(|| self.sample_vessel_block_light(block_world));
+                let light = horizon_client::block_entity_render::vertex_light(packed_light);
                 let registry = &self.pack.assets.registry;
                 let captured = b.state.as_deref().and_then(|text| {
                     *states.entry(text).or_insert_with(|| self.block_state_id(text))
@@ -2262,6 +2310,16 @@ impl Game<'_> {
                 if let Some(sid) = state_id {
                     let start = out.len();
                     self.block_model_vertices(sid, 42, block_mat, light, true, out);
+                    if self
+                        .res
+                        .facts()
+                        .get(sid)
+                        .name
+                        .strip_prefix("minecraft:")
+                        .is_some_and(text_displays::has_special_model)
+                    {
+                        self.special_block_model(sid, block_mat, packed_light, out);
+                    }
                     self.lit_entity(start..out.len());
                 }
                 if let Some(tire) = b.tire {

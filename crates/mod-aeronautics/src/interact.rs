@@ -21,7 +21,24 @@ pub(crate) enum VesselInteraction {
     CycleBurner { vessel_id: u64 },
     MountTire { vessel_id: u64, block_index: usize, tire: TireKind },
     GrabToggle { vessel_id: u64, hit_point_local: Vec3, distance: f64 },
+    ToggleBlock { vessel_id: u64, block_index: usize },
     Disassemble { vessel_id: u64 },
+}
+
+pub(crate) fn is_toggleable_onboard_block(block_id: &str) -> bool {
+    if matches!(block_id, "minecraft:iron_door" | "minecraft:iron_trapdoor") {
+        return false;
+    }
+    matches!(
+        block_id,
+        "minecraft:lever"
+            | "simulated:throttle_lever"
+            | "minecraft:redstone_lamp"
+            | "minecraft:copper_bulb"
+    ) || block_id.ends_with("_button")
+        || block_id.ends_with("_door")
+        || block_id.ends_with("_trapdoor")
+        || block_id.ends_with("_fence_gate")
 }
 
 fn ray_aabb(origin: Vec3, dir: Vec3, max_t: f64, box_min: Vec3, box_max: Vec3) -> Option<f64> {
@@ -130,6 +147,12 @@ pub(crate) fn classify_hit(
             seat: hit.local,
         });
     }
+    if is_toggleable_onboard_block(&hit.block_id) {
+        return Some(VesselInteraction::ToggleBlock {
+            vessel_id: hit.vessel_id,
+            block_index: hit.block_index,
+        });
+    }
     None
 }
 
@@ -196,5 +219,36 @@ mod tests {
             classify_hit(&back_hit, "simulated:creative_physics_staff", true),
             Some(VesselInteraction::Disassemble { vessel_id: 3 })
         );
+    }
+
+    #[test]
+    fn toggleable_onboard_blocks_classify_without_iron_doors() {
+        for id in [
+            "minecraft:lever",
+            "minecraft:oak_button",
+            "minecraft:oak_door",
+            "minecraft:spruce_trapdoor",
+            "minecraft:oak_fence_gate",
+            "simulated:throttle_lever",
+        ] {
+            let hit = VesselHit {
+                vessel_id: 4,
+                block_index: 2,
+                local: [0, 1, 0],
+                local_point: [0.5, 1.5, 0.5],
+                block_id: id.into(),
+                distance: 2.0,
+            };
+            assert_eq!(
+                classify_hit(&hit, "minecraft:air", false),
+                Some(VesselInteraction::ToggleBlock {
+                    vessel_id: 4,
+                    block_index: 2,
+                })
+            );
+        }
+        assert!(!is_toggleable_onboard_block("minecraft:iron_door"));
+        assert!(!is_toggleable_onboard_block("minecraft:iron_trapdoor"));
+        assert!(!is_toggleable_onboard_block("minecraft:oak_planks"));
     }
 }
