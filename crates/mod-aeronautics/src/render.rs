@@ -138,8 +138,7 @@ pub(crate) fn draw_animated_parts(
 
     for vessel in &vessels {
         for b in vessel.blocks.iter() {
-            if vessel.engine_rpm.abs() > 0.5
-                && let Some(model_name) = model_for_block(&b.block_id)
+            if let Some(model_name) = model_for_block(&b.block_id)
                 && models.contains_key(model_name)
             {
                 let q = q_mul(

@@ -345,6 +345,7 @@ fn parse_state_props(state_text: &str) -> (String, Facing, bool, String) {
     let mut facing = Facing::North;
     let mut powered = false;
     let mut variant = String::new();
+    let mut ceiling: Option<bool> = None;
     if let Some(props) = parts.next().and_then(|p| p.strip_suffix(']')) {
         for kv in props.split(',') {
             if let Some((k, v)) = kv.split_once('=') {
@@ -358,6 +359,8 @@ fn parse_state_props(state_text: &str) -> (String, Facing, bool, String) {
                         "y" => Facing::Up,
                         _ => Facing::North,
                     };
+                } else if k == "ceiling" {
+                    ceiling = Some(v == "true");
                 } else if k == "powered" {
                     powered = v == "true";
                 } else if k == "variant" {
@@ -365,6 +368,13 @@ fn parse_state_props(state_text: &str) -> (String, Facing, bool, String) {
                 }
             }
         }
+    }
+    if id == "aeronautics:smart_propeller" {
+        facing = if ceiling == Some(true) {
+            Facing::Down
+        } else {
+            Facing::Up
+        };
     }
     (id, facing, powered, variant)
 }
@@ -808,6 +818,23 @@ fn toggle_pilot_nearest(host: &mut dyn ServerHost, player_uuid: u128) {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WorldClickAction {
+    AssembleSteering,
+    TogglePilot,
+    Continue,
+}
+
+fn world_click_action(block_id: &str, is_piloting: bool) -> WorldClickAction {
+    if block_id == "simulated:steering_wheel" {
+        WorldClickAction::AssembleSteering
+    } else if aeronautics_physics::is_seat(block_id) && is_piloting {
+        WorldClickAction::TogglePilot
+    } else {
+        WorldClickAction::Continue
+    }
+}
+
 pub(crate) fn right_click_block(
     host: &mut dyn ServerHost,
     event: &mut RightClickBlockEvent<'_>,
@@ -1024,15 +1051,18 @@ pub(crate) fn right_click_block(
         return Flow::Cancel;
     }
 
-    if block_id == "simulated:steering_wheel" || aeronautics_physics::is_seat(&block_id) {
-        let has_vessel = { lock().vessels.values().any(|v| v.dimension == dimension) };
-        if has_vessel {
-            toggle_pilot_nearest(host, player_uuid);
-            *event.cancellation_result = InteractionResult::Consume;
-            return Flow::Cancel;
-        } else if block_id == "simulated:steering_wheel" {
+    let is_piloting = { lock().pilots.contains_key(&player_uuid) };
+    match world_click_action(&block_id, is_piloting) {
+        WorldClickAction::AssembleSteering => {
             match assemble_at(host, &dimension, pos, None) {
                 Ok((id, count)) => {
+                    let pt = [
+                        f64::from(pos[0]) + 0.5,
+                        f64::from(pos[1]) + 0.5,
+                        f64::from(pos[2]) + 0.5,
+                    ];
+                    let _ = level.play_sound(host, "minecraft:block.piston.extend", pt, SoundSource::Blocks, 0.75, 1.1);
+                    let _ = level.play_sound(host, "minecraft:block.lever.click", pt, SoundSource::Blocks, 0.65, 1.2);
                     tell(
                         host,
                         player_uuid,
@@ -1044,6 +1074,12 @@ pub(crate) fn right_click_block(
             *event.cancellation_result = InteractionResult::Consume;
             return Flow::Cancel;
         }
+        WorldClickAction::TogglePilot => {
+            toggle_pilot_nearest(host, player_uuid);
+            *event.cancellation_result = InteractionResult::Consume;
+            return Flow::Cancel;
+        }
+        WorldClickAction::Continue => {}
     }
 
     Flow::Continue
@@ -2095,5 +2131,18 @@ mod tests {
                 .expect("lamp toggles");
         assert!(lit && s3.contains("lit=true"));
         assert!(toggle_onboard_block_state("minecraft:iron_door", "minecraft:iron_door[open=false]").is_none());
+    }
+
+    #[test]
+    fn smart_propeller_ceiling_maps_vertical_facing_and_steering_assembles_over_piloting() {
+        let (_, f_up, _, _) = parse_state_props("aeronautics:smart_propeller[axis=x,ceiling=false,reversed=false]");
+        let (_, f_dn, _, _) = parse_state_props("aeronautics:smart_propeller[axis=z,ceiling=true,reversed=true]");
+        assert_eq!(f_up, Facing::Up);
+        assert_eq!(f_dn, Facing::Down);
+
+        assert_eq!(world_click_action("simulated:steering_wheel", false), WorldClickAction::AssembleSteering);
+        assert_eq!(world_click_action("simulated:steering_wheel", true), WorldClickAction::AssembleSteering);
+        assert_eq!(world_click_action("create:red_seat", false), WorldClickAction::Continue);
+        assert_eq!(world_click_action("create:red_seat", true), WorldClickAction::TogglePilot);
     }
 }

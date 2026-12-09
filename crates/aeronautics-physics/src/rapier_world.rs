@@ -364,7 +364,11 @@ pub fn step_vessels_with_drives<S: AsRef<[[f64; 6]]>>(
         ));
         bounds.push(body_world_bounds(body));
         let cm_y = body.position[1] + body.mass.center_of_mass[1];
-        let net = crate::onboard::evaluate_onboard(&body.blocks, cm_y, v_len(body.velocity));
+        let net = if body.has_onboard_sources == Some(false) {
+            crate::onboard::OnboardNetworkState::default()
+        } else {
+            crate::onboard::evaluate_onboard(&body.blocks, cm_y, v_len(body.velocity))
+        };
         let drive = drives.get(idx).copied().unwrap_or_default();
         if body.grounded
             && v_len(body.velocity) < 0.005

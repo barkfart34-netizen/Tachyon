@@ -90,39 +90,101 @@ fn is_kinetic_part(cell: &BlockCell, redstone_at: u8) -> bool {
     ) || cell.id.ends_with("_encased_shaft")
 }
 
+fn is_potential_redstone_source(id: &str) -> bool {
+    matches!(
+        id,
+        "minecraft:redstone_block"
+            | "minecraft:redstone_torch"
+            | "minecraft:redstone_wall_torch"
+            | "minecraft:lever"
+            | "simulated:throttle_lever"
+            | "create:analog_lever"
+            | "simulated:altitude_sensor"
+            | "simulated:velocity_sensor"
+    ) || id.ends_with("_button")
+}
+
+fn is_potential_kinetic_source(id: &str) -> bool {
+    is_engine(id)
+        || matches!(
+            id,
+            "create:water_wheel"
+                | "create:large_water_wheel"
+                | "create:windmill_bearing"
+                | "create:hand_crank"
+        )
+}
+
+/// Fast static structure check (independent of toggle state) for caching in `RigidContraption`.
+pub fn has_onboard_sources(blocks: &[BlockCell]) -> bool {
+    blocks
+        .iter()
+        .any(|b| is_potential_redstone_source(&b.id) || is_potential_kinetic_source(&b.id))
+}
+
+fn is_onboard_active_cell(cell: &BlockCell) -> bool {
+    if is_potential_redstone_source(&cell.id)
+        || is_potential_kinetic_source(&cell.id)
+        || is_redstone_wire_or_gate(&cell.id)
+    {
+        return true;
+    }
+    let role = catalog::classify(&cell.id).role;
+    if matches!(
+        role,
+        BlockRole::Burner
+            | BlockRole::SteamVent
+            | BlockRole::Propeller
+            | BlockRole::GyroPropeller
+            | BlockRole::WheelMount
+    ) {
+        return true;
+    }
+    is_kinetic_part(cell, 0)
+}
+
 /// Propagates onboard redstone (15-block Manhattan/conductor BFS) and Create shafts/engines.
 pub fn evaluate_onboard(
     blocks: &[BlockCell],
     world_y: f64,
     speed_mps: f64,
 ) -> OnboardNetworkState {
-    if blocks.is_empty() {
+    if blocks.is_empty() || !has_onboard_sources(blocks) {
         return OnboardNetworkState::default();
     }
 
-    let index_by_pos: HashMap<Pos, usize> = blocks
+    let active_indices: Vec<usize> = blocks
         .iter()
         .enumerate()
-        .map(|(i, b)| (b.local, i))
+        .filter_map(|(i, b)| is_onboard_active_cell(b).then_some(i))
         .collect();
+    if active_indices.is_empty() {
+        return OnboardNetworkState::default();
+    }
 
-    // 1. Onboard redstone BFS
-    let mut signal = vec![0_u8; blocks.len()];
+    let mut index_by_pos: HashMap<Pos, usize> = HashMap::with_capacity(active_indices.len());
+    for (sparse_idx, &orig_idx) in active_indices.iter().enumerate() {
+        index_by_pos.insert(blocks[orig_idx].local, sparse_idx);
+    }
+
+    // 1. Onboard redstone BFS over active onboard cells only
+    let mut signal = vec![0_u8; active_indices.len()];
     let mut rqueue: VecDeque<usize> = VecDeque::new();
-    for (idx, cell) in blocks.iter().enumerate() {
-        let s = source_redstone_power(cell, world_y, speed_mps);
+    for (sparse_idx, &orig_idx) in active_indices.iter().enumerate() {
+        let s = source_redstone_power(&blocks[orig_idx], world_y, speed_mps);
         if s > 0 {
-            signal[idx] = s;
-            rqueue.push_back(idx);
+            signal[sparse_idx] = s;
+            rqueue.push_back(sparse_idx);
         }
     }
 
-    while let Some(idx) = rqueue.pop_front() {
-        let cur_sig = signal[idx];
-        let pos = blocks[idx].local;
-        let source_like = source_redstone_power(&blocks[idx], world_y, speed_mps) > 0;
-        let conductor = source_like || is_redstone_wire_or_gate(&blocks[idx].id);
-        let next_sig = if source_like || blocks[idx].id == "minecraft:repeater" {
+    while let Some(sparse_idx) = rqueue.pop_front() {
+        let orig_idx = active_indices[sparse_idx];
+        let cur_sig = signal[sparse_idx];
+        let pos = blocks[orig_idx].local;
+        let source_like = source_redstone_power(&blocks[orig_idx], world_y, speed_mps) > 0;
+        let conductor = source_like || is_redstone_wire_or_gate(&blocks[orig_idx].id);
+        let next_sig = if source_like || blocks[orig_idx].id == "minecraft:repeater" {
             cur_sig
         } else {
             cur_sig.saturating_sub(1)
@@ -132,11 +194,11 @@ pub fn evaluate_onboard(
         }
         for d in DIRS {
             let np = [pos[0] + d[0], pos[1] + d[1], pos[2] + d[2]];
-            if let Some(&nidx) = index_by_pos.get(&np)
-                && signal[nidx] < next_sig
+            if let Some(&n_sparse) = index_by_pos.get(&np)
+                && signal[n_sparse] < next_sig
             {
-                signal[nidx] = next_sig;
-                rqueue.push_back(nidx);
+                signal[n_sparse] = next_sig;
+                rqueue.push_back(n_sparse);
             }
         }
     }
@@ -144,30 +206,33 @@ pub fn evaluate_onboard(
     let mut redstone_burner_heat = 0_u8;
     let mut powered_steam_vents = Vec::new();
     let mut redstone_brake = false;
-    for (idx, cell) in blocks.iter().enumerate() {
-        let sig = signal[idx];
-        match catalog::classify(&cell.id).role {
-            BlockRole::Burner if sig > 0 => {
+    for (sparse_idx, &orig_idx) in active_indices.iter().enumerate() {
+        let sig = signal[sparse_idx];
+        if sig == 0 {
+            continue;
+        }
+        match catalog::classify(&blocks[orig_idx].id).role {
+            BlockRole::Burner => {
                 redstone_burner_heat = redstone_burner_heat.max(sig.min(15));
             }
-            BlockRole::SteamVent if sig > 0 => {
-                powered_steam_vents.push(idx);
+            BlockRole::SteamVent => {
+                powered_steam_vents.push(orig_idx);
             }
-            BlockRole::WheelMount if sig > 0 => {
+            BlockRole::WheelMount => {
                 redstone_brake = true;
             }
             _ => {}
         }
     }
 
-    // 2. Onboard Create kinetic shaft/gearbox connected-component BFS
-    let mut visited = vec![false; blocks.len()];
+    // 2. Onboard Create kinetic shaft/gearbox connected-component BFS over active onboard cells
+    let mut visited = vec![false; active_indices.len()];
     let mut best_rpm = 0.0_f32;
     let mut has_drivetrain = false;
     let mut connected_props = 0_usize;
 
-    for start in 0..blocks.len() {
-        if visited[start] || !is_kinetic_part(&blocks[start], signal[start]) {
+    for start in 0..active_indices.len() {
+        if visited[start] || !is_kinetic_part(&blocks[active_indices[start]], signal[start]) {
             continue;
         }
         visited[start] = true;
@@ -177,8 +242,8 @@ pub fn evaluate_onboard(
         let mut queue = VecDeque::new();
         queue.push_back(start);
 
-        while let Some(idx) = queue.pop_front() {
-            let cell = &blocks[idx];
+        while let Some(sparse_idx) = queue.pop_front() {
+            let cell = &blocks[active_indices[sparse_idx]];
             comp_rpm += kinetic_source_rpm(cell);
             let role = catalog::classify(&cell.id).role;
             match role {
@@ -197,12 +262,12 @@ pub fn evaluate_onboard(
                     cell.local[1] + d[1],
                     cell.local[2] + d[2],
                 ];
-                if let Some(&nidx) = index_by_pos.get(&np)
-                    && !visited[nidx]
-                    && is_kinetic_part(&blocks[nidx], signal[nidx])
+                if let Some(&n_sparse) = index_by_pos.get(&np)
+                    && !visited[n_sparse]
+                    && is_kinetic_part(&blocks[active_indices[n_sparse]], signal[n_sparse])
                 {
-                    visited[nidx] = true;
-                    queue.push_back(nidx);
+                    visited[n_sparse] = true;
+                    queue.push_back(n_sparse);
                 }
             }
         }

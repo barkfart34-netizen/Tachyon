@@ -56,6 +56,9 @@ pub struct RigidContraption {
     /// Per-wheel visual telemetry (compression, steer, spin, grounded).
     #[serde(skip)]
     pub wheel_visuals: Vec<WheelVisualState>,
+    /// Cached static check for whether this hull has any redstone/kinetic sources.
+    #[serde(skip)]
+    pub(crate) has_onboard_sources: Option<bool>,
 }
 
 fn compute_surface_indices(blocks: &[BlockCell]) -> Vec<usize> {
@@ -228,6 +231,7 @@ impl RigidContraption {
         let surface_indices = compute_surface_indices(&blocks);
         let cached_colliders = compute_cached_colliders(&blocks, mass.center_of_mass);
         let cached_collider_hash = compute_collider_hash(&blocks);
+        let has_onboard_sources = Some(crate::onboard::has_onboard_sources(&blocks));
         Self {
             id,
             position,
@@ -246,6 +250,7 @@ impl RigidContraption {
             cached_collider_hash,
             propeller_angle: 0.0,
             wheel_visuals: Vec::new(),
+            has_onboard_sources,
         }
     }
 
@@ -262,6 +267,9 @@ impl RigidContraption {
             self.cached_colliders =
                 compute_cached_colliders(&self.blocks, self.mass.center_of_mass);
             self.cached_collider_hash = hash;
+            self.has_onboard_sources = Some(crate::onboard::has_onboard_sources(&self.blocks));
+        } else if self.has_onboard_sources.is_none() {
+            self.has_onboard_sources = Some(crate::onboard::has_onboard_sources(&self.blocks));
         }
     }
 
@@ -272,6 +280,7 @@ impl RigidContraption {
         self.surface_indices = compute_surface_indices(&self.blocks);
         self.cached_colliders = compute_cached_colliders(&self.blocks, self.mass.center_of_mass);
         self.cached_collider_hash = compute_collider_hash(&self.blocks);
+        self.has_onboard_sources = Some(crate::onboard::has_onboard_sources(&self.blocks));
     }
 
     /// Transforms a point in contraption-local coordinates into world coordinates.
