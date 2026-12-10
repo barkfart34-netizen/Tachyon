@@ -78,6 +78,11 @@ pub(crate) fn step_with_raycast(
         return WheelSummary::default();
     }
 
+    let max_steer_rad = blocks
+        .iter()
+        .filter(|c| c.id == "simulated:steering_wheel" && c.steering_limit_deg > 0.0)
+        .map(|c| ((c.steering_limit_deg / 45.0) * 0.45).clamp(0.15, 0.78))
+        .fold(0.45_f32, f32::max);
     let drive_scale = 1.0 / (total_wheels.max(1) as f64).sqrt();
     let has_front_back_split = wheels
         .iter()
@@ -102,7 +107,7 @@ pub(crate) fn step_with_raycast(
         let rest_len = tire.rest_length();
 
         let is_front = !has_front_back_split || r_local[2] < -0.05;
-        let steer_rad = if is_front { input.yaw * 0.45 } else { 0.0 };
+        let steer_rad = if is_front { input.yaw * max_steer_rad } else { 0.0 };
         let prev_spin = prev_visuals
             .iter()
             .find(|w| w.local == cell.local)
@@ -139,9 +144,16 @@ pub(crate) fn step_with_raycast(
             grounded: true,
         });
 
-        // Spring + vertical damping force along local +Y.
+        // Spring + vertical damping force along local +Y (respects ValueBox suspension stiffness).
+        let stiffness_mult = if cell.suspension_stiffness > 0.0 {
+            f64::from(cell.suspension_stiffness).clamp(0.25, 3.0)
+        } else {
+            1.0
+        };
         let up_vel = vel_local[1];
-        let spring_f = (compression * tire.stiffness() - up_vel * tire.damping()).max(0.0);
+        let spring_f = (compression * tire.stiffness() * stiffness_mult
+            - up_vel * tire.damping() * stiffness_mult.sqrt())
+        .max(0.0);
 
         // Longitudinal traction along contraption facing (`-Z` forward or cell's horizontal forward).
         let drive_force = f64::from(input.throttle) * tire.max_drive_force() * drive_scale;
@@ -160,11 +172,12 @@ pub(crate) fn step_with_raycast(
         torque_local = v_add(torque_local, [raw_torque[0] * 0.45, raw_torque[1] * 0.15, raw_torque[2] * 0.45]);
     }
 
-    // Grounded Ackerman-style steering yaw torque proportional to pilot yaw input.
+    // Grounded Ackerman-style steering yaw torque proportional to pilot yaw input and wheel limit.
     if grounded_wheels > 0 && input.yaw.abs() > 0.01 {
         let vel_local = quat_rotate_inv(orientation, body_vel);
         let speed_factor = (0.45 + v_dot(vel_local, vel_local).sqrt() * 0.12).clamp(0.45, 1.5);
-        torque_local[1] += f64::from(input.yaw) * mass.inertia_diag[1] * 2.2 * speed_factor;
+        let steer_authority = f64::from(max_steer_rad / 0.45);
+        torque_local[1] += f64::from(input.yaw) * mass.inertia_diag[1] * 2.2 * speed_factor * steer_authority;
     }
 
     WheelSummary {
@@ -229,4 +242,33 @@ fn raycast_ground(origin: Vec3, down: Vec3, max_dist: f64, is_solid: &dyn Fn(Vec
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::Facing;
+
+    #[test]
+    fn wheel_suspension_stiffness_multiplier_increases_support_force() {
+        let mut soft = BlockCell::new([0, 0, 0], "offroad:wheel_mount", Facing::North);
+        soft.tire = Some(TireKind::Standard);
+        soft.suspension_stiffness = 0.5;
+        let mut stiff = soft.clone();
+        stiff.suspension_stiffness = 2.0;
+
+        let mass_soft = crate::mass::compute_mass_properties(std::slice::from_ref(&soft));
+        let mass_stiff = crate::mass::compute_mass_properties(std::slice::from_ref(&stiff));
+        let ground = |_: Vec3, _: Vec3, len: f64| Some(len * 0.5);
+
+        let res_soft = step_with_raycast(
+            [0.0; 3], [0.0; 3], [1.0, 0.0, 0.0, 0.0], [0.0; 3],
+            &mass_soft, &[soft], PilotInput::default(), 0.05, &[], ground,
+        );
+        let res_stiff = step_with_raycast(
+            [0.0; 3], [0.0; 3], [1.0, 0.0, 0.0, 0.0], [0.0; 3],
+            &mass_stiff, &[stiff], PilotInput::default(), 0.05, &[], ground,
+        );
+        assert!(res_stiff.force_world[1] > res_soft.force_world[1] * 3.0);
+    }
 }

@@ -25,6 +25,7 @@ pub struct OnboardNetworkState {
     pub redstone_burner_heat: u8,
     pub powered_steam_vents: Vec<usize>,
     pub redstone_brake: bool,
+    pub analog_throttle_trim: f32,
 }
 
 fn is_redstone_wire_or_gate(id: &str) -> bool {
@@ -230,6 +231,16 @@ pub fn evaluate_onboard(
     let mut best_rpm = 0.0_f32;
     let mut has_drivetrain = false;
     let mut connected_props = 0_usize;
+    let mut analog_throttle_trim = 0.0_f32;
+    for &orig_idx in &active_indices {
+        let cell = &blocks[orig_idx];
+        if cell.id == "simulated:throttle_lever" && cell.throttle_level.abs() > 1e-3 {
+            let trimmed = cell.throttle_level.clamp(-1.0, 1.0);
+            if trimmed.abs() > analog_throttle_trim.abs() {
+                analog_throttle_trim = trimmed;
+            }
+        }
+    }
 
     for start in 0..active_indices.len() {
         if visited[start] || !is_kinetic_part(&blocks[active_indices[start]], signal[start]) {
@@ -286,6 +297,7 @@ pub fn evaluate_onboard(
         redstone_burner_heat,
         powered_steam_vents,
         redstone_brake,
+        analog_throttle_trim,
     }
 }
 
@@ -334,5 +346,13 @@ mod tests {
 
         let high = evaluate_onboard(&[sensor, vent], 192.0, 0.0);
         assert_eq!(high.powered_steam_vents, vec![1]);
+    }
+
+    #[test]
+    fn throttle_lever_analog_trim_sets_onboard_source_and_trim() {
+        let mut lever = BlockCell::new([0, 0, 0], "simulated:throttle_lever", Facing::North);
+        lever.throttle_level = 0.65;
+        let net = evaluate_onboard(&[lever], 64.0, 0.0);
+        assert!((net.analog_throttle_trim - 0.65).abs() < 1e-5);
     }
 }

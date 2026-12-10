@@ -16,15 +16,15 @@ use aeronautics_physics::{
 };
 use mod_api::{
     BlockMetadata, BlockState, BlockStateRecord, BlockUpdateFlags, Command as GameCommand,
-    CommandInvocation, CommandSource, EquipmentSlot, Flow, Hand, HostBlockStates,
-    InteractionResult, PayloadBytes, PayloadId, PlayerRef, RightClickBlockEvent,
+    CommandInvocation, CommandSource, EquipmentSlot, Flow, Hand, HostBlockStates, Identifier,
+    InteractionResult, ItemStack, PayloadBytes, PayloadId, PlayerRef, RightClickBlockEvent,
     RightClickItemEvent, ServerHost, SoundSource, Text,
 };
 
 use crate::net::{
     ACTION_BURNER_DOWN, ACTION_BURNER_UP, ACTION_DISASSEMBLE, ACTION_GLUE_RESIZE,
-    ACTION_INTERACT_VESSEL, ACTION_STAFF_THROW, ACTION_TOGGLE_PILOT, PAYLOAD_ID, PilotPacket,
-    ServerMsg, VesselPoseUpdate, snapshot_from,
+    ACTION_INTERACT_VESSEL, ACTION_STAFF_THROW, ACTION_TOGGLE_PILOT, ClientMsg, PAYLOAD_ID,
+    PilotPacket, ServerMsg, VesselPoseUpdate, snapshot_from,
 };
 
 const USAGES: [(&str, u8); 5] = [
@@ -598,7 +598,389 @@ pub(crate) fn disassemble_vessel(
     Ok(count)
 }
 
+fn player_main_slots(host: &dyn ServerHost, player: PlayerRef) -> Vec<(u8, String, u32)> {
+    player
+        .inventory_slots(host)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(slot, _)| *slot < 36)
+        .map(|(slot, st)| (slot as u8, st.item().id(host), st.count()))
+        .collect()
+}
+
+fn player_room_for_item(host: &dyn ServerHost, player: PlayerRef, item_id: &str, max_stack: u32) -> u32 {
+    let slots = player.inventory_slots(host).unwrap_or_default();
+    let mut used = [false; 36];
+    let mut room = 0_u32;
+    for (slot, st) in slots {
+        if let Some(flag) = used.get_mut(slot as usize) {
+            *flag = true;
+            if st.item().id(host) == item_id {
+                room = room.saturating_add(max_stack.saturating_sub(st.count()));
+            }
+        }
+    }
+    for occupied in used {
+        if !occupied {
+            room = room.saturating_add(max_stack);
+        }
+    }
+    room
+}
+
+fn value_box_bounds(kind: u8, cell: &aeronautics_physics::BlockCell) -> Option<(i32, i32, i32, i32)> {
+    match kind {
+        crate::interact::VALUE_STEERING_LIMIT => {
+            let cur = if cell.steering_limit_deg > 0.0 {
+                cell.steering_limit_deg.round() as i32
+            } else {
+                45
+            };
+            Some((cur.clamp(15, 180), 15, 180, 15))
+        }
+        crate::interact::VALUE_WHEEL_STIFFNESS => {
+            let cur = if cell.suspension_stiffness > 0.0 {
+                (cell.suspension_stiffness * 100.0).round() as i32
+            } else {
+                100
+            };
+            Some((cur.clamp(25, 300), 25, 300, 25))
+        }
+        crate::interact::VALUE_THROTTLE_TRIM => {
+            let cur = (cell.throttle_level * 100.0).round() as i32;
+            Some((cur.clamp(-100, 100), -100, 100, 25))
+        }
+        _ => None,
+    }
+}
+
+fn apply_block_setting(
+    host: &mut dyn ServerHost,
+    player_uuid: u128,
+    vessel_id: u64,
+    block_index: usize,
+    kind: u8,
+    value: i32,
+) {
+    let Some(player) = host.player(player_uuid) else { return };
+    let dim = player_dim(&*host, player);
+    let Some(eye) = player
+        .entity()
+        .position(&*host)
+        .map(|p| [p[0], p[1] + 1.62, p[2]])
+    else {
+        return;
+    };
+
+    let mut snap_out = None;
+    let mut world_pt = [0.0; 3];
+    let mut feedback = None;
+    {
+        let mut s = lock();
+        let grabber = grabber_of(&s.grabs, vessel_id);
+        if let Some(v) = s.vessels.get_mut(&vessel_id)
+            && v.dimension == dim
+            && let Some(local) = v.body.blocks.get(block_index).map(|c| c.local)
+        {
+            let pt = v.body.local_to_world([
+                f64::from(local[0]) + 0.5,
+                f64::from(local[1]) + 0.5,
+                f64::from(local[2]) + 0.5,
+            ]);
+            if v_len(v_sub(eye, pt)) > 10.0 {
+                return;
+            }
+            let Some(cell) = v.body.blocks.get_mut(block_index) else {
+                return;
+            };
+            match kind {
+                crate::interact::VALUE_STEERING_LIMIT => {
+                    let vdeg = value.clamp(15, 180);
+                    cell.steering_limit_deg = vdeg as f32;
+                    feedback = Some(format!("Sudut kemudi kapal #{vessel_id}: {vdeg}°."));
+                }
+                crate::interact::VALUE_WHEEL_STIFFNESS => {
+                    let pct = value.clamp(25, 300);
+                    cell.suspension_stiffness = pct as f32 / 100.0;
+                    feedback = Some(format!("Kekakuan suspensi roda kapal #{vessel_id}: {pct}%."));
+                }
+                crate::interact::VALUE_THROTTLE_TRIM => {
+                    let pct = value.clamp(-100, 100);
+                    cell.throttle_level = pct as f32 / 100.0;
+                    feedback = Some(format!("Trim throttle kapal #{vessel_id}: {pct:+}%."));
+                }
+                _ => return,
+            }
+            world_pt = pt;
+            v.body.refresh_structure();
+            snap_out = Some(v.snapshot(grabber));
+        }
+    }
+    if let Some(snap) = snap_out {
+        save(host);
+        if let Some(level) = host.level(&dim) {
+            let _ = level.play_sound(
+                host,
+                "minecraft:block.lever.click",
+                world_pt,
+                SoundSource::Blocks,
+                0.7,
+                1.1,
+            );
+        }
+        broadcast_msg(host, &ServerMsg::Snapshot(snap));
+        if let Some(msg) = feedback {
+            tell(host, player_uuid, &msg);
+        }
+    }
+}
+
+fn handle_cargo_click(
+    host: &mut dyn ServerHost,
+    player_uuid: u128,
+    vessel_id: u64,
+    block_index: usize,
+    from_player: bool,
+    slot: u8,
+    half: bool,
+) {
+    let Some(player) = host.player(player_uuid) else { return };
+    let dim = player_dim(&*host, player);
+    let Some(eye) = player
+        .entity()
+        .position(&*host)
+        .map(|p| [p[0], p[1] + 1.62, p[2]])
+    else {
+        return;
+    };
+
+    enum CargoMovePlan {
+        ToPlayer {
+            slot_idx: usize,
+            item_id: String,
+            want: u32,
+            items: Vec<(u8, String, u32)>,
+        },
+        ToCargo {
+            source_slot: u32,
+            rem_stack: Option<ItemStack>,
+            items: Vec<(u8, String, u32)>,
+        },
+        RefreshOnly {
+            title: String,
+            items: Vec<(u8, String, u32)>,
+        },
+    }
+
+    let plan = {
+        let s = lock();
+        let Some(v) = s.vessels.get(&vessel_id) else { return };
+        if v.dimension != dim {
+            return;
+        }
+        let Some(cell) = v.body.blocks.get(block_index) else { return };
+        let Some(cargo_block) = v.cargo.get(block_index) else { return };
+        if !transfer::is_container_block(&cell.id) {
+            return;
+        }
+        let pt = v.body.local_to_world([
+            f64::from(cell.local[0]) + 0.5,
+            f64::from(cell.local[1]) + 0.5,
+            f64::from(cell.local[2]) + 0.5,
+        ]);
+        if v_len(v_sub(eye, pt)) > 10.0 {
+            return;
+        }
+        let items = cargo_block.read_items();
+        if !from_player {
+            if let Some(pos) = items.iter().position(|(s_idx, _, _)| *s_idx == slot) {
+                let (_, ref id, count) = items[pos];
+                let want = if half { count.div_ceil(2).max(1) } else { count };
+                CargoMovePlan::ToPlayer {
+                    slot_idx: pos,
+                    item_id: id.clone(),
+                    want,
+                    items,
+                }
+            } else {
+                CargoMovePlan::RefreshOnly {
+                    title: format!("{} #{vessel_id}", cell.id.split(':').next_back().unwrap_or("Cargo")),
+                    items,
+                }
+            }
+        } else {
+            let p_slots = player.inventory_slots(&*host).unwrap_or_default();
+            if let Some((_, stack)) = p_slots.iter().find(|(idx, _)| *idx == u32::from(slot)) {
+                let id = stack.item().id(&*host);
+                let have = stack.count();
+                let mut req = if half { have.div_ceil(2).max(1) } else { have };
+                let mut next_items = items;
+                let max_per_slot = host.max_stack_size(stack.item()).unwrap_or(64).min(64);
+                // Merge into existing matching stacks first, then empty slots 0..27.
+                for (_, item_id, c) in &mut next_items {
+                    if req == 0 {
+                        break;
+                    }
+                    if item_id == &id && *c < max_per_slot {
+                        let add = req.min(max_per_slot - *c);
+                        *c += add;
+                        req -= add;
+                    }
+                }
+                for s_slot in 0_u8..27 {
+                    if req == 0 {
+                        break;
+                    }
+                    if !next_items.iter().any(|(existing, _, _)| *existing == s_slot) {
+                        let add = req.min(max_per_slot);
+                        next_items.push((s_slot, id.clone(), add));
+                        req -= add;
+                    }
+                }
+                let moved = (if half { have.div_ceil(2).max(1) } else { have }) - req;
+                if moved == 0 {
+                    CargoMovePlan::RefreshOnly {
+                        title: format!("{} #{vessel_id}", cell.id.split(':').next_back().unwrap_or("Cargo")),
+                        items: next_items,
+                    }
+                } else {
+                    let rem = have - moved;
+                    let rem_stack = (rem > 0).then(|| ItemStack::new(stack.item(), rem)).flatten();
+                    CargoMovePlan::ToCargo {
+                        source_slot: u32::from(slot),
+                        rem_stack,
+                        items: next_items,
+                    }
+                }
+            } else {
+                CargoMovePlan::RefreshOnly {
+                    title: format!("{} #{vessel_id}", cell.id.split(':').next_back().unwrap_or("Cargo")),
+                    items,
+                }
+            }
+        }
+    };
+
+    let mut refreshed: Option<(String, Vec<(u8, String, u32)>)> = None;
+    match plan {
+        CargoMovePlan::ToPlayer {
+            slot_idx,
+            item_id,
+            want,
+            mut items,
+        } => {
+            if let Ok(ident) = Identifier::parse(&item_id)
+                && let Some(key) = host.item_key(&ident)
+            {
+                let max_stack = host.max_stack_size(key).unwrap_or(64).min(99);
+                let room = player_room_for_item(&*host, player, &item_id, max_stack);
+                let give_count = want.min(room);
+                if give_count > 0
+                    && let Some(stack) = ItemStack::new(key, give_count)
+                    && player.give_stack(host, stack).is_ok()
+                {
+                    if items[slot_idx].2 <= give_count {
+                        items.remove(slot_idx);
+                    } else {
+                        items[slot_idx].2 -= give_count;
+                    }
+                    let mut s = lock();
+                    if let Some(v) = s.vessels.get_mut(&vessel_id)
+                        && let Some(cargo) = v.cargo.get_mut(block_index)
+                        && cargo.write_items(&items)
+                    {
+                        let title = v.body.blocks.get(block_index).map_or_else(
+                            || format!("Cargo #{vessel_id}"),
+                            |c| format!("{} #{vessel_id}", c.id.split(':').next_back().unwrap_or("Cargo")),
+                        );
+                        refreshed = Some((title, items));
+                    }
+                }
+            }
+        }
+        CargoMovePlan::ToCargo {
+            source_slot,
+            rem_stack,
+            items,
+        } => {
+            if player.set_inventory_slot(host, source_slot, rem_stack).is_ok() {
+                let mut s = lock();
+                if let Some(v) = s.vessels.get_mut(&vessel_id)
+                    && let Some(cargo) = v.cargo.get_mut(block_index)
+                    && cargo.write_items(&items)
+                {
+                    let title = v.body.blocks.get(block_index).map_or_else(
+                        || format!("Cargo #{vessel_id}"),
+                        |c| format!("{} #{vessel_id}", c.id.split(':').next_back().unwrap_or("Cargo")),
+                    );
+                    refreshed = Some((title, items));
+                }
+            }
+        }
+        CargoMovePlan::RefreshOnly { title, items } => {
+            refreshed = Some((title, items));
+        }
+    }
+
+    if let Some((title, cargo_slots)) = refreshed {
+        save(host);
+        let player_slots = player_main_slots(&*host, player);
+        send_to_player(
+            host,
+            player_uuid,
+            &ServerMsg::OpenCargo {
+                vessel_id,
+                block_index: block_index as u32,
+                title,
+                cargo_slots,
+                player_slots,
+            },
+        );
+    }
+}
+
 pub(crate) fn on_client_packet(host: &mut dyn ServerHost, player_uuid: u128, data: &[u8]) {
+    if let Some(msg) = ClientMsg::decode(data) {
+        match msg {
+            ClientMsg::SetBlockSetting {
+                vessel_id,
+                block_index,
+                kind,
+                value,
+            } => apply_block_setting(host, player_uuid, vessel_id, block_index as usize, kind, value),
+            ClientMsg::CargoClick {
+                vessel_id,
+                block_index,
+                from_player,
+                slot,
+                half,
+            } => handle_cargo_click(
+                host,
+                player_uuid,
+                vessel_id,
+                block_index as usize,
+                from_player,
+                slot,
+                half,
+            ),
+            ClientMsg::CargoClose => {
+                if let Some(player) = host.player(player_uuid)
+                    && let Some(ppos) = player.entity().position(&*host)
+                    && let Some(level) = host.level(&player_dim(&*host, player))
+                {
+                    let _ = level.play_sound(
+                        host,
+                        "minecraft:block.chest.close",
+                        ppos,
+                        SoundSource::Blocks,
+                        0.45,
+                        1.0,
+                    );
+                }
+            }
+        }
+        return;
+    }
     let Some(pkt) = PilotPacket::decode(data) else { return };
     match pkt.action {
         crate::net::ACTION_GLUE_VIEW => send_glue_view(host, player_uuid),
@@ -835,6 +1217,16 @@ fn world_click_action(block_id: &str, is_piloting: bool) -> WorldClickAction {
     }
 }
 
+fn should_world_assemble(block_id: &str, held_id: &str, sneaking: bool) -> bool {
+    if held_id == "simulated:creative_physics_staff" {
+        return true;
+    }
+    if block_id == "simulated:physics_assembler" {
+        return !(sneaking && !held_id.is_empty());
+    }
+    false
+}
+
 pub(crate) fn right_click_block(
     host: &mut dyn ServerHost,
     event: &mut RightClickBlockEvent<'_>,
@@ -1018,10 +1410,8 @@ pub(crate) fn right_click_block(
         return Flow::Cancel;
     }
 
-    if held_id == "simulated:physics_assembler"
-        || block_id == "simulated:physics_assembler"
-        || held_id == "simulated:creative_physics_staff"
-    {
+    let sneaking = player.is_secondary_use_active(&*host).unwrap_or(false);
+    if should_world_assemble(&block_id, &held_id, sneaking) {
         match assemble_at(host, &dimension, pos, None) {
             Ok((id, count)) => {
                 let pt = [
@@ -1404,6 +1794,74 @@ fn try_interact_vessel(
             } else {
                 false
             }
+        }
+        crate::interact::VesselInteraction::OpenContainer { vessel_id, block_index } => {
+            let Some(player) = host.player(player_uuid) else { return false };
+            let (title, cargo_slots, world_pt, sound_name) = {
+                let s = lock();
+                let Some(v) = s.vessels.get(&vessel_id) else { return false };
+                let Some(cell) = v.body.blocks.get(block_index) else { return false };
+                let Some(cargo) = v.cargo.get(block_index) else { return false };
+                let world_pt = v.body.local_to_world([
+                    f64::from(cell.local[0]) + 0.5,
+                    f64::from(cell.local[1]) + 0.5,
+                    f64::from(cell.local[2]) + 0.5,
+                ]);
+                let snd = if cell.id == "minecraft:barrel" {
+                    "minecraft:block.barrel.open"
+                } else {
+                    "minecraft:block.chest.open"
+                };
+                let title = format!("{} #{vessel_id}", cell.id.split(':').next_back().unwrap_or("Cargo"));
+                (title, cargo.read_items(), world_pt, snd)
+            };
+            if let Some(level) = host.level(&dim) {
+                let _ = level.play_sound(host, sound_name, world_pt, SoundSource::Blocks, 0.5, 1.0);
+            }
+            let player_slots = player_main_slots(&*host, player);
+            send_to_player(
+                host,
+                player_uuid,
+                &ServerMsg::OpenCargo {
+                    vessel_id,
+                    block_index: block_index as u32,
+                    title,
+                    cargo_slots,
+                    player_slots,
+                },
+            );
+            true
+        }
+        crate::interact::VesselInteraction::OpenValueBox { vessel_id, block_index, kind } => {
+            let (bounds, world_pt) = {
+                let s = lock();
+                let Some(v) = s.vessels.get(&vessel_id) else { return false };
+                let Some(cell) = v.body.blocks.get(block_index) else { return false };
+                let Some(b) = value_box_bounds(kind, cell) else { return false };
+                let world_pt = v.body.local_to_world([
+                    f64::from(cell.local[0]) + 0.5,
+                    f64::from(cell.local[1]) + 0.5,
+                    f64::from(cell.local[2]) + 0.5,
+                ]);
+                (b, world_pt)
+            };
+            if let Some(level) = host.level(&dim) {
+                let _ = level.play_sound(host, "minecraft:block.lever.click", world_pt, SoundSource::Blocks, 0.45, 1.2);
+            }
+            send_to_player(
+                host,
+                player_uuid,
+                &ServerMsg::OpenValueBox {
+                    vessel_id,
+                    block_index: block_index as u32,
+                    kind,
+                    current: bounds.0,
+                    min: bounds.1,
+                    max: bounds.2,
+                    step: bounds.3,
+                },
+            );
+            true
         }
         crate::interact::VesselInteraction::TogglePilot { vessel_id, seat } => {
             release_grab(host, player_uuid);
@@ -2144,5 +2602,20 @@ mod tests {
         assert_eq!(world_click_action("simulated:steering_wheel", true), WorldClickAction::AssembleSteering);
         assert_eq!(world_click_action("create:red_seat", false), WorldClickAction::Continue);
         assert_eq!(world_click_action("create:red_seat", true), WorldClickAction::TogglePilot);
+    }
+
+    #[test]
+    fn physics_assembler_item_places_without_assembling() {
+        assert!(!should_world_assemble("minecraft:oak_planks", "simulated:physics_assembler", false));
+        assert!(should_world_assemble("simulated:physics_assembler", "", false));
+        assert!(!should_world_assemble("simulated:physics_assembler", "minecraft:oak_planks", true));
+        assert!(should_world_assemble("minecraft:stone", "simulated:creative_physics_staff", false));
+
+        let legacy = r#"{"local":[0,0,0],"id":"minecraft:oak_planks","facing":"North","powered":false,"heat":0,"tire":null}"#;
+        let cell: aeronautics_physics::BlockCell =
+            serde_json::from_str(legacy).expect("legacy BlockCell serde");
+        assert_eq!(cell.suspension_stiffness, 0.0);
+        assert_eq!(cell.steering_limit_deg, 0.0);
+        assert_eq!(cell.throttle_level, 0.0);
     }
 }

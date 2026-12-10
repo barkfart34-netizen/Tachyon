@@ -2,10 +2,10 @@
 
 > **Untuk agen AI berikutnya:** Baca dokumen ini lebih dulu sebelum memindai ulang kode. Seluruh status progres, peta file, bug yang sudah terverifikasi, keputusan lisensi fisika, aset/kode Create yang bisa dipakai ulang, dan tahapan kerja terurut dicatat secara jujur di sini.
 
-- **Tanggal pembaruan:** 9 Desember 2026
-- **Baseline:** `6428b0fdfe` + perbaikan flicker/glitch render & interpolasi, penyelesaian **Tahap 2**, serta fondasi **Tahap 3** pada cabang `tachyon` ([issue #2](https://github.com/barkfart34-netizen/Tachyon/issues/2)).
+- **Tanggal pembaruan:** 10 Desember 2026
+- **Baseline:** `0daeee4ac5` + perbaikan penempatan `simulated:physics_assembler` dan penyelesaian **Tahap 3** pada cabang `tachyon` ([issue #2](https://github.com/barkfart34-netizen/Tachyon/issues/2)).
 - **Target mod referensi:** `create-aeronautics-bundled-1.21.1-1.3.2.jar` (berbasis **Create 6.0.10** + **Sable 2.x** `dev.ryanhcode.sable`, total **905 kelas Java top-level**: `simulated` 634, `aeronautics` 202, `offroad` 69).
-- **Status:** **Tahap 1 & Tahap 2 selesai & terverifikasi**, **Tahap 3 fondasi aktif** (`BalloonLayerGraph` 3D + `LiftingGasType`, propagasi redstone + jaringan Kinetik Create onboard `onboard.rs`, serta soft landing alignment sebelum pendaratan). Tersisa pada **Tahap 3–4**: hold-click mouse `SteeringWheel` + `ValueBox`, `WheelMount` `ValueBox` suspensi, GUI kustom `simulated`, dan blok mekanik lanjutan (`SwivelBearing`, `Spring`, `RopeWinch`, dll.).
+- **Status:** **Tahap 1, Tahap 2, & Tahap 3 selesai & terverifikasi** (`should_world_assemble`, suspensi `WheelMount` per-roda & batas belok `SteeringWheel` + `ValueBox`, kontrol aerodinamik `BlockRole::Sail` / `symmetric_sail`, trim analog `throttle_lever`, NBT kontainer & screen Cargo 9x3, serta kemudi tahan klik-kanan). Tersisa pada **Tahap 4**: GUI kustom `simulated` (`DiagramScreen`, `LinkedTypewriterScreen`, `AltitudeSensorScreen`, `NameplateScreen`), blok mekanik lanjutan (`SwivelBearing`, `Spring`, `RopeWinch`, `DockingConnector`, `Plunger`, `Borehead`, `MountedPotatoCannon`), benchmark server penuh 2.048 blok, serta polish HUD sentuh Android.
 - **Kebijakan lisensi solver fisika:** `aeronautics-physics` memakai **`rapier3d-f64 0.36.1`** + **`parry3d-f64 0.31.1`** resmi Dimforge (berlisensi **Apache-2.0**). Fork **`ryanhcode/sable`** / `sable_rapier` **ditolak dan tidak boleh disalin** ke repositori karena berlisensi **PolyForm Shield 1.0.0** (non-compete source-available).
 - **Dokumen pendamping:** [rencana-modpack.md](rencana-modpack.md) · [create-port.md](create-port.md) · [tce.md](tce.md)
 
@@ -74,6 +74,15 @@
         - **Benchmark `--release`:** `BENCH_2048_PARKED median=0.6515ms p95=1.4442ms | BENCH_8_WITH_GRAB median=0.2001ms p95=0.3978ms`.
         - **`cargo check --locked --offline -j 1`:** `horizon-client --bin tachyon-desktop` (lulus), `tachyon-android` host (lulus), `aeronautics-physics -p mod-aeronautics --target aarch64-linux-android` (lulus). *(Catatan lokal: `cargo check -p tachyon-android --target aarch64-linux-android` berhenti di `ring-0.17.14` yang membutuhkan header NDK `assert.h` karena sysroot Android NDK tidak terpasang di host Windows ini.)*
         - **`python tools/check_public_tree.py`:** `Public tree check passed.`
+    - **Pembaruan 10 Desember 2026 (Perbaikan `physics_assembler` & Penyelesaian Tahap 3):**
+      - *Perbaikan bug penempatan `simulated:physics_assembler` (`crates/mod-aeronautics/src/server.rs`):* menambah `should_world_assemble(block_id, held_id, sneaking)` agar klik kanan sambil memegang item `simulated:physics_assembler` menaruh blok secara normal (tidak langsung merakit/menyalakan kapal), klik pada `simulated:physics_assembler` yang sudah terpasang tetap merakit kecuali `sneaking && !held_id.is_empty()`, dan `simulated:creative_physics_staff` tetap langsung merakit; dilengkapi tes `physics_assembler_item_places_without_assembling`.
+      - *Fisika Tahap 3 (`crates/aeronautics-physics/src/{mass,assembly,wheels,aero,onboard,rapier_world}.rs`):* menambah field `#[serde(default)]` `suspension_stiffness`, `steering_limit_deg`, dan `throttle_level` pada `BlockCell`; pengali kekakuan suspensi (`0.25..=3.0`) dan batas belok `simulated:steering_wheel` (`15..=180` -> `0.15..=0.78` rad) di `wheels.rs`; permukaan kendali aerodinamik (`BlockRole::Sail` / `simulated:*_symmetric_sail`) untuk torsi pitch/roll/yaw sebanding kecepatan udara + lengan momen `r` di `aero.rs` (catatan aset: `control_surface` dan `aero_turbine` terpisah tidak ada pada JSON blok Create Aeronautics 1.3.2 yang di-stage; `simulated:*_symmetric_sail` berfungsi sebagai permukaan kendali); serta `analog_throttle_trim` pada `OnboardNetworkState` untuk `simulated:throttle_lever` dan penjagaan status aktif di `has_active_lift_or_thrust`.
+      - *Protokol, Kontainer Onboard, `ValueBox` & Kemudi Tahan Klik-Kanan (`crates/mod-aeronautics/src/{transfer,net,interact,server,ui,lib}.rs`):* pembacaan/penulisan NBT kontainer onboard (`is_container_block`, `CargoBlock::read_items` & `write_items` dengan pelestarian tag non-`Items`), pesan `0xA1` (`ClientMsg::{SetBlockSetting, CargoClick, CargoClose}`, `ServerMsg::{OpenValueBox, OpenCargo}`), screen `ValueBox` brass & screen Cargo 9x3 + inventori pemain di `ui.rs`, serta kemudi mouse tahan klik kanan (`key.use`) di `lib.rs::movement_input`.
+      - *Verifikasi akhir pasca-edit:*
+        - **Unit test (60/60 lulus):** `cargo test --locked --offline --no-fail-fast -j 1 -p aeronautics-physics -p mod-aeronautics --message-format short` -> `aeronautics-physics` **35 passed; 0 failed; 1 ignored** (`bench_parked_2048_and_eight_vessels`), `mod-aeronautics` **25 passed; 0 failed**.
+        - **Benchmark `--release`:** `cargo test --locked --offline --release -j 1 -p aeronautics-physics -- --ignored --nocapture` -> `BENCH_2048_PARKED median=0.6451ms p95=1.0885ms | BENCH_8_WITH_GRAB median=0.2033ms p95=0.3693ms` (1 passed).
+        - **`cargo check --locked --offline -j 1`:** `horizon-client --bin tachyon-desktop` (lulus), `tachyon-android` host (lulus), `aeronautics-physics -p mod-aeronautics --target aarch64-linux-android` (lulus). *(Catatan lokal: `cargo check -p tachyon-android --target aarch64-linux-android` berhenti di `ring-0.17.14` karena `assert.h` NDK tidak terpasang lokal.)*
+        - **`python tools/check_public_tree.py`:** `Public tree check passed.`
 
 ### Fondasi sebelumnya (`586c9dda2a`) yang tetap aktif
 - **Unduh & staging aset runtime (tanpa aset ARR di repo):** `tachyon/fetch.rs` mengunduh JAR bundel Create Aeronautics 1.3.2 dan `tachyon/aeronautics_port.rs` (`VERSION = "4"`) mengekstrak `aeronautics`, `simulated`, dan `offroad` secara bersih (strip namespace `create` lintas-mod & direktori nested `horizon/`), merestorasi JSON `neoforge:obj`, dan menormalkan cuboid model.
@@ -81,7 +90,7 @@
 - **Kamera bebas & HUD pilot:** Kamera pilot bebas (`Shift` turun, `Ctrl`/`C` turun ketinggian); HUD pilot strip berbingkai brass tampil saat mengemudi (`render.rs::render_gui_post`).
 
 ### Gap tersisa terhadap Create Aeronautics asli
-- **Tersisa di Tahap 3:** `SteeringWheelBlockEntity` (tahan klik kanan + gerak mouse + `ValueBox` `angleInput`), `WheelMountBlockEntity` (`ValueBox` suspensi), pembukaan menu chest container onboard, serta `ControlSurface` & `AeroTurbine`.
+- **Tersisa di Tahap 3:** tidak ada untuk item-level mekanik inti (catatan aset: blok `control_surface` & `aero_turbine` terpisah tidak ada pada JSON blok bundle 1.3.2; kendali aerodinamik ditangani oleh `BlockRole::Sail` / `simulated:*_symmetric_sail`).
 - **Tersisa di Tahap 4:** GUI kustom `simulated` (`DiagramScreen`, `LinkedTypewriterScreen`, `AltitudeSensorScreen`, `NameplateScreen`), blok mekanik lanjutan (`SwivelBearing`, `Spring`, `RopeWinch`, `DockingConnector`, `Plunger`, `Borehead`, `MountedPotatoCannon`), benchmark server penuh 2.048 blok, serta sinkronisasi HUD sentuh Android untuk kendali steering/GUI baru.
 
 ---
@@ -116,7 +125,8 @@
 | `glue.rs` | Outline 3D Honey Glue (`WorldLine` zona cyan/hijau & preview kuning-emas), partikel madu, sinkronisasi `GlueView` | Kepemilikan zona & validasi mutasi tetap di server |
 | `render.rs` | Registrasi & render 6 model parsial animasi via `StandaloneModelsEvent` + HUD pilot brass `render_gui_post` | Memutar baling-baling, piringan bearing, dan menyalakan api `adjustable_burner/fire` |
 | `fx.rs` *(baru)* | Partikel server ter-throttle (`flame`, `soul_fire_flame`, `smoke`, `cloud`) & bunyi `campfire.crackle` untuk burner, baling-baling, dan debu ban | Berjalan tiap `(tick + id) % 4 == 0` |
-| `interact.rs` *(baru)* | Raycast 6-DOF ray-AABB ke blok kapal aktif (`raycast_vessel_blocks`) & `classify_hit` (`TogglePilot`, `CycleBurner`, `MountTire`, `Disassemble`) | 2 tes unit raycast terotasi & depan-belakang |
+| `interact.rs` | Raycast 6-DOF ray-AABB ke blok kapal aktif (`raycast_vessel_blocks`) & `classify_hit` (`TogglePilot`, `CycleBurner`, `MountTire`, `OpenContainer`, `OpenValueBox`, `Disassemble`) | Mencakup konstanta `VALUE_STEERING_LIMIT`, `VALUE_WHEEL_STIFFNESS`, `VALUE_THROTTLE_TRIM` + tes unit |
+| `ui.rs` *(baru)* | Layar mod brass `ValueBox` (batas kemudi, kekakuan suspensi, trim throttle) & layar Cargo kontainer onboard 9x3 + inventori pemain | Sinkron dengan `OpenValueBox` / `OpenCargo` & tes hit-test `value_box_snaps_and_cargo_slot_grid_hits_accurately` |
 
 ### C. Titik Kait (Hooks) di Workspace Lain (`crates/horizon-client/` & `crates/mod-create/`)
 | File & Simbol | Peran |
@@ -188,14 +198,14 @@
 - [x] Partikel burner/baling-baling/debu ban & suara `campfire.crackle` / propeller (`entity.phantom.flap`) / roda (`block.gravel.step`) / lem (`fx.rs`, `server.rs`).
 - [x] Resize Honey Glue via `Ctrl+Scroll` & `[`/`]` (`ACTION_GLUE_RESIZE`), plus raycast 6-DOF & interaksi klik kanan langsung untuk kursi, kemudi, burner, wheel mount, assembler, dan toggle tuas/tombol/pintu 2-blok/trapdoor/lampu (`interact.rs`, `server.rs`).
 
-### Tahap 3 — Integrasi Kinetik Create Onboard & Mekanika Asli Aeronautics *(SEDANG BERJALAN)*
-- [x] **Simulasi Kinetik Create & Redstone Onboard (`onboard.rs`, `rapier_world.rs`):** BFS redstone (tuas, tombol, redstone block, `altitude_sensor`, `velocity_sensor` -> burner, steam vent, rem roda) & jaringan Kinetik Create (`shaft`/`cogwheel`/`clutch`/engine -> propeller & wheel mount) dengan mode kompatibilitas penuh `PilotInput`.
+### Tahap 3 — Integrasi Kinetik Create Onboard & Mekanika Asli Aeronautics *(SELESAI)*
+- [x] **Simulasi Kinetik Create & Redstone Onboard (`onboard.rs`, `rapier_world.rs`):** BFS redstone (tuas, tombol, redstone block, `altitude_sensor`, `velocity_sensor` -> burner, steam vent, rem roda), trim analog `throttle_lever` (`analog_throttle_trim`), & jaringan Kinetik Create (`shaft`/`cogwheel`/`clutch`/engine -> propeller & wheel mount) dengan mode kompatibilitas penuh `PilotInput`.
 - [x] **Balon 3D & Pendaratan Lembut (`buoyancy.rs`, `rapier_world.rs`):** `BalloonLayerGraph` per-Y-layer + `LiftingGasType` + `step_balloon_gas`, serta `soft_landing_alignment_torque` saat rem ditekan di darat.
-- [ ] **Tersisa di Tahap 3:** `SteeringWheelBlockEntity` (tahan klik kanan + gerak mouse + `ValueBox` `angleInput`), `WheelMountBlockEntity` (`ValueBox` suspensi), pembukaan menu chest container onboard, serta `ControlSurface` & `AeroTurbine`.
+- [x] **Kemudi, Suspensi, Kontainer Onboard & Permukaan Aerodinamik (`wheels.rs`, `aero.rs`, `transfer.rs`, `ui.rs`, `lib.rs`):** `SteeringWheel` (tahan klik kanan + gerak mouse + `ValueBox` batas kemudi), `WheelMount` (`ValueBox` kekakuan suspensi per-roda), layar Cargo kontainer onboard 9x3 dengan pelestarian tag non-`Items`, serta permukaan kendali aerodinamik via `BlockRole::Sail` (`simulated:*_symmetric_sail`; tidak ada blok terpisah `control_surface`/`aero_turbine` pada JSON aset 1.3.2 yang di-stage).
 
-### Tahap 4 — GUI Kustom `simulated`, Blok Lanjutan & Polish Android
+### Tahap 4 — GUI Kustom `simulated`, Blok Lanjutan & Polish Android *(BERIKUTNYA)*
 1. **GUI Kustom (`simulated`):** `DiagramScreen`, `AltitudeSensorScreen`, `LinkedTypewriterScreen`, `NameplateScreen` memakai gaya sprite Create/Aeronautics.
-2. **Blok Mekanik Lanjutan:** `ControlSurface`, `AeroTurbine`, `SwivelBearing`, `Spring`, `RopeWinch`, `DockingConnector`, `Plunger`, `Borehead`, `MountedPotatoCannon`.
+2. **Blok Mekanik Lanjutan:** `SwivelBearing`, `Spring`, `RopeWinch`, `DockingConnector`, `Plunger`, `Borehead`, `MountedPotatoCannon`.
 3. **Polish Android:** sinkronkan layout sentuh Android agar nyaman dengan skema kemudi & GUI baru.
 
 ---

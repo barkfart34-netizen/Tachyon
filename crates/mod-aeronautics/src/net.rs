@@ -20,6 +20,89 @@ pub const ACTION_INTERACT_VESSEL: u8 = 6;
 pub const ACTION_STAFF_THROW: u8 = 7;
 pub const ACTION_GLUE_RESIZE: u8 = 8;
 
+const CLIENT_MSG_MAGIC: u8 = 0xA1;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClientMsg {
+    SetBlockSetting {
+        vessel_id: u64,
+        block_index: u32,
+        kind: u8,
+        value: i32,
+    },
+    CargoClick {
+        vessel_id: u64,
+        block_index: u32,
+        from_player: bool,
+        slot: u8,
+        half: bool,
+    },
+    CargoClose,
+}
+
+impl ClientMsg {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(24);
+        out.push(CLIENT_MSG_MAGIC);
+        match *self {
+            Self::SetBlockSetting {
+                vessel_id,
+                block_index,
+                kind,
+                value,
+            } => {
+                out.push(1);
+                out.extend_from_slice(&vessel_id.to_le_bytes());
+                out.extend_from_slice(&block_index.to_le_bytes());
+                out.push(kind);
+                out.extend_from_slice(&value.to_le_bytes());
+            }
+            Self::CargoClick {
+                vessel_id,
+                block_index,
+                from_player,
+                slot,
+                half,
+            } => {
+                out.push(2);
+                out.extend_from_slice(&vessel_id.to_le_bytes());
+                out.extend_from_slice(&block_index.to_le_bytes());
+                out.push(u8::from(from_player));
+                out.push(slot);
+                out.push(u8::from(half));
+            }
+            Self::CargoClose => {
+                out.push(3);
+            }
+        }
+        out
+    }
+
+    pub fn decode(data: &[u8]) -> Option<Self> {
+        if data.first() != Some(&CLIENT_MSG_MAGIC) {
+            return None;
+        }
+        let mut r = Reader(&data[1..]);
+        match r.u8()? {
+            1 => Some(Self::SetBlockSetting {
+                vessel_id: r.u64()?,
+                block_index: r.u32()?,
+                kind: r.u8()?,
+                value: r.i32()?,
+            }),
+            2 => Some(Self::CargoClick {
+                vessel_id: r.u64()?,
+                block_index: r.u32()?,
+                from_player: r.u8()? != 0,
+                slot: r.u8()?,
+                half: r.u8()? != 0,
+            }),
+            3 => Some(Self::CargoClose),
+            _ => None,
+        }
+    }
+}
+
 /// Compact block descriptor sent in vessel snapshots for 6-DOF client rendering & solid deck collision.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderBlock {
@@ -87,6 +170,22 @@ pub enum ServerMsg {
     SetLocalPilot(u64),
     SetLocalGrab(u64),
     Glue(crate::glue::GlueView),
+    OpenValueBox {
+        vessel_id: u64,
+        block_index: u32,
+        kind: u8,
+        current: i32,
+        min: i32,
+        max: i32,
+        step: i32,
+    },
+    OpenCargo {
+        vessel_id: u64,
+        block_index: u32,
+        title: String,
+        cargo_slots: Vec<(u8, String, u32)>,
+        player_slots: Vec<(u8, String, u32)>,
+    },
 }
 
 pub fn encode_role(role: BlockRole) -> u8 {
@@ -287,7 +386,7 @@ impl PilotPacket {
     }
 
     pub fn decode(data: &[u8]) -> Option<Self> {
-        if data.len() < 30 {
+        if data.first() == Some(&CLIENT_MSG_MAGIC) || data.len() < 30 {
             return None;
         }
         let vessel_id = u64::from_le_bytes(data[0..8].try_into().ok()?);
@@ -455,6 +554,53 @@ impl ServerMsg {
             ServerMsg::Remove(id) => {
                 out.push(0);
                 out.extend_from_slice(&id.to_le_bytes());
+            }
+            ServerMsg::OpenValueBox {
+                vessel_id,
+                block_index,
+                kind,
+                current,
+                min,
+                max,
+                step,
+            } => {
+                out.push(7);
+                out.extend_from_slice(&vessel_id.to_le_bytes());
+                out.extend_from_slice(&block_index.to_le_bytes());
+                out.push(*kind);
+                out.extend_from_slice(&current.to_le_bytes());
+                out.extend_from_slice(&min.to_le_bytes());
+                out.extend_from_slice(&max.to_le_bytes());
+                out.extend_from_slice(&step.to_le_bytes());
+            }
+            ServerMsg::OpenCargo {
+                vessel_id,
+                block_index,
+                title,
+                cargo_slots,
+                player_slots,
+            } => {
+                out.push(8);
+                out.extend_from_slice(&vessel_id.to_le_bytes());
+                out.extend_from_slice(&block_index.to_le_bytes());
+                let t = title.as_bytes();
+                let tlen = t.len().min(255) as u8;
+                out.push(tlen);
+                out.extend_from_slice(&t[..usize::from(tlen)]);
+                let push_slots = |dst: &mut Vec<u8>, list: &[(u8, String, u32)]| {
+                    let len = list.len().min(64) as u8;
+                    dst.push(len);
+                    for (slot, id, count) in list.iter().take(usize::from(len)) {
+                        dst.push(*slot);
+                        let ib = id.as_bytes();
+                        let ilen = ib.len().min(255) as u8;
+                        dst.push(ilen);
+                        dst.extend_from_slice(&ib[..usize::from(ilen)]);
+                        dst.extend_from_slice(&count.to_le_bytes());
+                    }
+                };
+                push_slots(&mut out, cargo_slots);
+                push_slots(&mut out, player_slots);
             }
             ServerMsg::SetLocalPilot(id) => {
                 out.push(2);
@@ -692,6 +838,42 @@ impl ServerMsg {
                     blocks,
                 }))
             }
+            7 => Some(ServerMsg::OpenValueBox {
+                vessel_id: r.u64()?,
+                block_index: r.u32()?,
+                kind: r.u8()?,
+                current: r.i32()?,
+                min: r.i32()?,
+                max: r.i32()?,
+                step: r.i32()?,
+            }),
+            8 => {
+                let vessel_id = r.u64()?;
+                let block_index = r.u32()?;
+                let tlen = usize::from(r.u8()?);
+                let title = std::str::from_utf8(r.take(tlen)?).ok()?.to_owned();
+                let read_slots = |reader: &mut Reader<'_>| -> Option<Vec<(u8, String, u32)>> {
+                    let count = usize::from(reader.u8()?);
+                    let mut out = Vec::with_capacity(count);
+                    for _ in 0..count {
+                        let slot = reader.u8()?;
+                        let ilen = usize::from(reader.u8()?);
+                        let id = std::str::from_utf8(reader.take(ilen)?).ok()?.to_owned();
+                        let stack_count = reader.u32()?;
+                        out.push((slot, id, stack_count));
+                    }
+                    Some(out)
+                };
+                let cargo_slots = read_slots(&mut r)?;
+                let player_slots = read_slots(&mut r)?;
+                Some(ServerMsg::OpenCargo {
+                    vessel_id,
+                    block_index,
+                    title,
+                    cargo_slots,
+                    player_slots,
+                })
+            }
             _ => None,
         }
     }
@@ -803,5 +985,47 @@ mod tests {
             ServerMsg::decode(&ServerMsg::SetLocalGrab(9).encode()),
             Some(ServerMsg::SetLocalGrab(9))
         );
+    }
+
+    #[test]
+    fn stage3_client_and_server_ui_messages_roundtrip() {
+        let c1 = ClientMsg::SetBlockSetting {
+            vessel_id: 3,
+            block_index: 7,
+            kind: 2,
+            value: 150,
+        };
+        assert!(PilotPacket::decode(&c1.encode()).is_none());
+        assert_eq!(ClientMsg::decode(&c1.encode()), Some(c1));
+
+        let c2 = ClientMsg::CargoClick {
+            vessel_id: 3,
+            block_index: 4,
+            from_player: true,
+            slot: 12,
+            half: true,
+        };
+        assert_eq!(ClientMsg::decode(&c2.encode()), Some(c2));
+        assert_eq!(ClientMsg::decode(&ClientMsg::CargoClose.encode()), Some(ClientMsg::CargoClose));
+
+        let s1 = ServerMsg::OpenValueBox {
+            vessel_id: 3,
+            block_index: 7,
+            kind: 1,
+            current: 90,
+            min: 15,
+            max: 180,
+            step: 15,
+        };
+        assert_eq!(ServerMsg::decode(&s1.encode()), Some(s1));
+
+        let s2 = ServerMsg::OpenCargo {
+            vessel_id: 3,
+            block_index: 4,
+            title: "Chest #3".into(),
+            cargo_slots: vec![(0, "minecraft:diamond".into(), 17)],
+            player_slots: vec![(8, "minecraft:oak_planks".into(), 4)],
+        };
+        assert_eq!(ServerMsg::decode(&s2.encode()), Some(s2));
     }
 }

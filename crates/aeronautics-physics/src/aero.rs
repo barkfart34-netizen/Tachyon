@@ -129,6 +129,23 @@ pub fn step_aero(
                 force_local = v_add(force_local, f);
                 torque_local = v_add(torque_local, v_scale(v_cross(r, f), 0.2));
             }
+            BlockRole::Sail => {
+                // Aerodynamic control surfaces (`simulated:*_symmetric_sail`) deflect pitch/roll/yaw from airspeed.
+                let fwd_speed = (-vel_local[2]).max(0.0).min(24.0);
+                if fwd_speed > 0.5 {
+                    let lift_y = (-r[2] * f64::from(input.pitch) + r[0] * f64::from(input.roll))
+                        * 42.0
+                        * rho
+                        * fwd_speed;
+                    let rudder_x = r[2] * f64::from(input.yaw) * 32.0 * rho * fwd_speed;
+                    let f = [
+                        rudder_x.clamp(-3_500.0, 3_500.0),
+                        lift_y.clamp(-4_500.0, 4_500.0),
+                        0.0,
+                    ];
+                    torque_local = v_add(torque_local, v_scale(v_cross(r, f), 0.35));
+                }
+            }
             _ => {}
         }
     }
@@ -190,5 +207,41 @@ pub fn step_aero(
         total_thrust_n,
         wing_lift_n,
         active_propellers: propellers,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::Facing;
+
+    #[test]
+    fn symmetric_sail_control_surfaces_generate_pitch_and_roll_torque_at_airspeed() {
+        let blocks = vec![
+            BlockCell::new([0, 0, 0], "minecraft:oak_planks", Facing::North),
+            BlockCell::new([0, 0, 3], "simulated:white_symmetric_sail", Facing::North),
+            BlockCell::new([3, 0, 0], "simulated:white_symmetric_sail", Facing::North),
+        ];
+        let mass = crate::mass::compute_mass_properties(&blocks);
+        let pitch_res = step_aero(
+            80.0,
+            [0.0, 0.0, -12.0],
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0; 3],
+            &mass,
+            &blocks,
+            PilotInput { pitch: 1.0, ..Default::default() },
+        );
+        let roll_res = step_aero(
+            80.0,
+            [0.0, 0.0, -12.0],
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0; 3],
+            &mass,
+            &blocks,
+            PilotInput { roll: 1.0, ..Default::default() },
+        );
+        assert!(pitch_res.torque_local[0] > 0.0 && pitch_res.wing_lift_n > 0.0);
+        assert!(roll_res.torque_local[2] > 0.0);
     }
 }

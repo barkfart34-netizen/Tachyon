@@ -8,6 +8,7 @@ mod interact;
 mod render;
 mod server;
 mod transfer;
+mod ui;
 pub mod solid;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,6 +35,7 @@ pub const BUILT: mod_api::__private::native::BuiltMod = mod_api::__private::nati
 };
 
 static LATEST_INPUT: LazyLock<Mutex<PilotInput>> = LazyLock::new(Mutex::default);
+static MOUSE_STEER_ANCHOR: LazyLock<Mutex<Option<(f32, f32)>>> = LazyLock::new(Mutex::default);
 static SNEAK_DISMOUNT_SENT: AtomicBool = AtomicBool::new(false);
 static PENDING_DISMOUNT: AtomicBool = AtomicBool::new(false);
 
@@ -61,6 +63,22 @@ impl IPayloadHandler for NetHandler {
                         net::ServerMsg::Remove(id) => solid::remove_vessel(id),
                         net::ServerMsg::SetLocalPilot(id) => solid::set_local_pilot_vessel(id),
                         net::ServerMsg::SetLocalGrab(id) => solid::set_local_grab_vessel(id),
+                        net::ServerMsg::OpenValueBox {
+                            vessel_id,
+                            block_index,
+                            kind,
+                            current,
+                            min,
+                            max,
+                            step,
+                        } => ui::queue_value_box(vessel_id, block_index, kind, current, min, max, step),
+                        net::ServerMsg::OpenCargo {
+                            vessel_id,
+                            block_index,
+                            title,
+                            cargo_slots,
+                            player_slots,
+                        } => ui::queue_cargo(vessel_id, block_index, title, cargo_slots, player_slots),
                     }
                 }
             }
@@ -106,8 +124,10 @@ impl Hooks for Mod {
     fn client_disconnecting(&self, _host: &dyn ClientHost, _: &mut mod_api::ClientDisconnectingEvent) {
         solid::clear();
         glue::update(None);
+        ui::clear();
         PENDING_DISMOUNT.store(false, Ordering::Relaxed);
         SNEAK_DISMOUNT_SENT.store(false, Ordering::Relaxed);
+        *MOUSE_STEER_ANCHOR.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         *LATEST_INPUT.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = PilotInput::default();
     }
 
@@ -237,6 +257,7 @@ impl Hooks for Mod {
     fn movement_input(&self, host: &dyn ClientHost, event: &mut MovementInputEvent) {
         let Some(_vid) = solid::local_pilot_vessel_id() else {
             SNEAK_DISMOUNT_SENT.store(false, Ordering::Relaxed);
+            *MOUSE_STEER_ANCHOR.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             return;
         };
         if event.sneak {
@@ -259,11 +280,34 @@ impl Hooks for Mod {
         } else {
             0.0
         };
-        let pitch = match (host.is_key_down("key.keyboard.r"), host.is_key_down("key.keyboard.f")) {
+        let mut pitch = match (host.is_key_down("key.keyboard.r"), host.is_key_down("key.keyboard.f")) {
             (true, false) => 1.0,
             (false, true) => -1.0,
             _ => 0.0,
         };
+        let mut yaw = event.strafe.clamp(-1.0, 1.0);
+        // Hold right-click (`key.use`) while piloting to steer yaw/pitch smoothly via look delta.
+        let use_down = host.playing()
+            && matches!(host.mapping("key.use"), Ok(Some(m)) if m.down);
+        if use_down
+            && let Some([look_yaw, look_pitch]) =
+                host.local_player().and_then(|p| p.entity().rotation(host))
+        {
+            let mut guard = MOUSE_STEER_ANCHOR.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (ay, ap) = *guard.get_or_insert((look_yaw, look_pitch));
+            let dyaw = ((look_yaw - ay + 540.0) % 360.0) - 180.0;
+            let dpitch = look_pitch - ap;
+            let mouse_yaw = (-dyaw / 35.0).clamp(-1.0, 1.0) as f32;
+            let mouse_pitch = (-dpitch / 30.0).clamp(-1.0, 1.0) as f32;
+            if mouse_yaw.abs() > 0.05 {
+                yaw = mouse_yaw;
+            }
+            if mouse_pitch.abs() > 0.05 && pitch == 0.0 {
+                pitch = mouse_pitch;
+            }
+        } else {
+            *MOUSE_STEER_ANCHOR.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        }
         let roll = match (host.is_key_down("key.keyboard.q"), host.is_key_down("key.keyboard.e")) {
             (true, false) => -1.0,
             (false, true) => 1.0,
@@ -273,7 +317,7 @@ impl Hooks for Mod {
         let input = PilotInput {
             throttle: event.forward.clamp(-1.0, 1.0),
             pitch,
-            yaw: event.strafe.clamp(-1.0, 1.0),
+            yaw,
             roll,
             vertical,
             brake,
@@ -361,6 +405,7 @@ impl Hooks for Mod {
     fn client_tick_post(&self, host: &mut dyn ClientHost, _event: &mut ClientTickPostEvent) {
         solid::client_tick();
         glue::tick(host);
+        ui::tick(host);
         let Some(vid) = solid::local_pilot_vessel_id() else {
             PENDING_DISMOUNT.store(false, Ordering::Relaxed);
             return;
@@ -403,5 +448,49 @@ impl Hooks for Mod {
 
     fn render_gui_post(&self, host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
         render::render_gui_post(host, event);
+    }
+
+    fn screen_render_post(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut mod_api::ScreenRenderPostEvent<'_>,
+    ) {
+        ui::screen_render_post(host, event);
+    }
+
+    fn screen_closing(&self, host: &dyn ClientHost, event: &mut mod_api::ScreenClosingEvent<'_>) {
+        ui::screen_closing(host, event);
+    }
+
+    fn screen_key_pressed_pre(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut mod_api::ScreenKeyPressedPreEvent<'_>,
+    ) -> Flow {
+        ui::screen_key_pressed_pre(host, event)
+    }
+
+    fn screen_mouse_button_pressed_pre(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut mod_api::ScreenMouseButtonPressedPreEvent<'_>,
+    ) -> Flow {
+        ui::screen_mouse_button_pressed_pre(host, event)
+    }
+
+    fn screen_mouse_button_released_pre(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut mod_api::ScreenMouseButtonReleasedPreEvent<'_>,
+    ) -> Flow {
+        ui::screen_mouse_button_released_pre(host, event)
+    }
+
+    fn screen_mouse_scrolled_pre(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut mod_api::ScreenMouseScrolledPreEvent<'_>,
+    ) -> Flow {
+        ui::screen_mouse_scrolled_pre(host, event)
     }
 }

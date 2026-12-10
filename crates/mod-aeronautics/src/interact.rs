@@ -15,6 +15,10 @@ pub(crate) struct VesselHit {
     pub distance: f64,
 }
 
+pub(crate) const VALUE_STEERING_LIMIT: u8 = 1;
+pub(crate) const VALUE_WHEEL_STIFFNESS: u8 = 2;
+pub(crate) const VALUE_THROTTLE_TRIM: u8 = 3;
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum VesselInteraction {
     TogglePilot { vessel_id: u64, seat: Pos },
@@ -22,6 +26,8 @@ pub(crate) enum VesselInteraction {
     MountTire { vessel_id: u64, block_index: usize, tire: TireKind },
     GrabToggle { vessel_id: u64, hit_point_local: Vec3, distance: f64 },
     ToggleBlock { vessel_id: u64, block_index: usize },
+    OpenContainer { vessel_id: u64, block_index: usize },
+    OpenValueBox { vessel_id: u64, block_index: usize, kind: u8 },
     Disassemble { vessel_id: u64 },
 }
 
@@ -141,10 +147,44 @@ pub(crate) fn classify_hit(
             vessel_id: hit.vessel_id,
         });
     }
-    if is_seat(&hit.block_id) || hit.block_id == "simulated:steering_wheel" {
+    let configuring = sneaking || held_id == "create:wrench";
+    if hit.block_id == "simulated:steering_wheel" {
+        if configuring {
+            return Some(VesselInteraction::OpenValueBox {
+                vessel_id: hit.vessel_id,
+                block_index: hit.block_index,
+                kind: VALUE_STEERING_LIMIT,
+            });
+        }
         return Some(VesselInteraction::TogglePilot {
             vessel_id: hit.vessel_id,
             seat: hit.local,
+        });
+    }
+    if hit.block_id == "offroad:wheel_mount" {
+        return Some(VesselInteraction::OpenValueBox {
+            vessel_id: hit.vessel_id,
+            block_index: hit.block_index,
+            kind: VALUE_WHEEL_STIFFNESS,
+        });
+    }
+    if hit.block_id == "simulated:throttle_lever" && configuring {
+        return Some(VesselInteraction::OpenValueBox {
+            vessel_id: hit.vessel_id,
+            block_index: hit.block_index,
+            kind: VALUE_THROTTLE_TRIM,
+        });
+    }
+    if is_seat(&hit.block_id) {
+        return Some(VesselInteraction::TogglePilot {
+            vessel_id: hit.vessel_id,
+            seat: hit.local,
+        });
+    }
+    if crate::transfer::is_container_block(&hit.block_id) {
+        return Some(VesselInteraction::OpenContainer {
+            vessel_id: hit.vessel_id,
+            block_index: hit.block_index,
         });
     }
     if is_toggleable_onboard_block(&hit.block_id) {
@@ -250,5 +290,47 @@ mod tests {
         assert!(!is_toggleable_onboard_block("minecraft:iron_door"));
         assert!(!is_toggleable_onboard_block("minecraft:iron_trapdoor"));
         assert!(!is_toggleable_onboard_block("minecraft:oak_planks"));
+
+        let wheel_hit = VesselHit {
+            vessel_id: 5,
+            block_index: 1,
+            local: [0, 1, 0],
+            local_point: [0.5, 1.5, 0.5],
+            block_id: "offroad:wheel_mount".into(),
+            distance: 2.0,
+        };
+        assert_eq!(
+            classify_hit(&wheel_hit, "minecraft:air", false),
+            Some(VesselInteraction::OpenValueBox {
+                vessel_id: 5,
+                block_index: 1,
+                kind: VALUE_WHEEL_STIFFNESS,
+            })
+        );
+
+        let chest_hit = VesselHit {
+            block_id: "minecraft:chest".into(),
+            ..wheel_hit.clone()
+        };
+        assert_eq!(
+            classify_hit(&chest_hit, "minecraft:air", false),
+            Some(VesselInteraction::OpenContainer {
+                vessel_id: 5,
+                block_index: 1,
+            })
+        );
+
+        let helm_hit = VesselHit {
+            block_id: "simulated:steering_wheel".into(),
+            ..wheel_hit
+        };
+        assert_eq!(
+            classify_hit(&helm_hit, "create:wrench", false),
+            Some(VesselInteraction::OpenValueBox {
+                vessel_id: 5,
+                block_index: 1,
+                kind: VALUE_STEERING_LIMIT,
+            })
+        );
     }
 }

@@ -18,6 +18,15 @@ pub struct BlockCell {
     /// an explicitly empty list is a non-colliding state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<Vec<[f32; 6]>>,
+    /// Custom wheel suspension stiffness multiplier (`0.0` = default `1.0`, range `0.25..=3.0`).
+    #[serde(default)]
+    pub suspension_stiffness: f32,
+    /// Custom steering wheel travel limit in degrees (`0.0` = default `45.0`, range `15.0..=180.0`).
+    #[serde(default)]
+    pub steering_limit_deg: f32,
+    /// Analog cruise throttle trim for `simulated:throttle_lever` (`-1.0..=1.0`, `0.0` = neutral).
+    #[serde(default)]
+    pub throttle_level: f32,
 }
 
 impl BlockCell {
@@ -31,6 +40,9 @@ impl BlockCell {
             heat: 0,
             tire: None,
             shape: None,
+            suspension_stiffness: 0.0,
+            steering_limit_deg: 0.0,
+            throttle_level: 0.0,
         }
     }
 }

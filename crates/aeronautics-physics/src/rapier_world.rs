@@ -129,6 +129,7 @@ fn has_active_lift_or_thrust(
         || net.redstone_burner_heat > 0
         || !net.powered_steam_vents.is_empty()
         || net.connected_propellers > 0
+        || net.analog_throttle_trim.abs() > 1e-3
     {
         return true;
     }
@@ -498,6 +499,9 @@ pub fn step_vessels_with_drives<S: AsRef<[[f64; 6]]>>(
         let mut input = drive.input.clamped();
         if net.redstone_brake {
             input.brake = true;
+        }
+        if input.throttle.abs() < 1e-3 && net.analog_throttle_trim.abs() > 1e-3 {
+            input.throttle = net.analog_throttle_trim.clamp(-1.0, 1.0);
         }
         body.throttle = input.throttle;
 

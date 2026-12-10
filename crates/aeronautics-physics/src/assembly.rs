@@ -82,6 +82,9 @@ pub fn assemble_connected(
             heat: sample.heat,
             tire: sample.tire,
             shape: None,
+            suspension_stiffness: 0.0,
+            steering_limit_deg: 0.0,
+            throttle_level: 0.0,
         });
 
         for delta in [
