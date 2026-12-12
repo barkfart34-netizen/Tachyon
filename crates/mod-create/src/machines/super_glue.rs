@@ -120,7 +120,11 @@ pub fn load(host: &mut dyn Host) -> GlueSet {
 
 /// The level's saved glue, for a native assembler running with this level in place.
 pub fn read_super_glue(host: &mut dyn mod_api::ServerHost) -> Result<GlueSet, mod_api::AttachmentError> {
-    Ok(GLUE.get_existing(host, Holder::Level)?.as_ref().map(boxes_from_nbt).unwrap_or_default())
+    Ok(GLUE
+        .get_existing(host, Holder::Level)?
+        .as_ref()
+        .map(boxes_from_nbt)
+        .unwrap_or_default())
 }
 
 /// Replace the attachment and the search snapshot together. Report write errors

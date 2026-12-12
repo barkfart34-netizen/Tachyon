@@ -478,11 +478,12 @@ pub(crate) fn insert_from_side(
     stack: &ItemStack,
     simulate: bool,
 ) -> ItemStack {
-    let upright = util::facing(host, pos, "facing") == Some(Dir::Up);
+    // Any facing takes it (the item capability gives the inventory to every side but down, `belt::handle_insertion`
+    // asks that); a sideways saw then holds the item unprocessed, as Create's (`canProcess` is upright only).
     let empty = host
         .mod_block_entity(pos)
         .is_some_and(|e| e.id == ID && e.items.iter().all(Option::is_none));
-    if !upright || !empty || stack.count == 0 {
+    if !empty || stack.count == 0 {
         return stack.clone();
     }
     let mut rest = stack.clone();

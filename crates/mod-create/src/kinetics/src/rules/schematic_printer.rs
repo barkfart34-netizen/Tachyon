@@ -158,8 +158,8 @@ pub fn requirement(state: &State, item_exists: &dyn Fn(&str) -> bool) -> Require
                 return items(&[(if lit { "create:blaze_burner" } else { "create:empty_blaze_burner" }, 1)]);
             }
             "encased_fluid_pipe" | "glass_fluid_pipe" => return items(&[("create:fluid_pipe", 1)]),
-            "white_nixie_tube" | "orange_nixie_tube" => return items(&[("create:orange_nixie_tube", 1)]),
-            _ if path.ends_with("_nixie_tube") => return items(&[("create:orange_nixie_tube", 1)]),
+            // `NixieTubeBlock.getRequiredItems`: every colour costs the orange tube, whose id is `create:nixie_tube`.
+            _ if path.ends_with("_nixie_tube") => return items(&[("create:nixie_tube", 1)]),
             _ => {}
         }
     }
@@ -649,6 +649,13 @@ mod tests {
             Requirement::Items(vec![("create:shaft".into(), 1), ("create:belt_connector".into(), 1)])
         );
         assert_eq!(cost("create:belt[part=middle]"), Requirement::None);
+        // `NixieTubeBlock.getRequiredItems`: every colour of tube costs `create:nixie_tube`, the orange one's id.
+        for tube in ["create:nixie_tube", "create:white_nixie_tube", "create:black_nixie_tube"] {
+            assert_eq!(
+                cost(&format!("{tube}[facing=north,ceiling=false]")),
+                Requirement::Items(vec![("create:nixie_tube".into(), 1)])
+            );
+        }
         // A block the game has no item for can't be printed.
         assert_eq!(requirement(&State::parse("mod:weird"), &|_| false), Requirement::Invalid);
     }

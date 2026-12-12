@@ -853,9 +853,20 @@ fn draw(host: &dyn Host, draw: &mut crate::compat::BlockEntityDraw, state: Block
     // `ShaftRenderer`: the whole shaft across the facing.
     kinetic::draw_shaft(host, draw, shaft_axis(facing), rpm, pos);
 
-    // The lid, wound up or thrown open (`applyLidAngle`).
-    let t = |n: i64| lid_at(&data, n, rpm);
-    let lid = t(now) + (t(now + 1) - t(now)) * partial;
+    // The lid, wound up or thrown open (`applyLidAngle`). A Ponder scene counts its own ticks (`ponder::TICK`) and says when it
+    // launched the ejector (`LaunchedAt`).
+    let lid = match crate::float(&entity.nbt, crate::ponder::TICK) {
+        Some(tick) => {
+            let launched = util::has(&entity.nbt, "LaunchedAt").then(|| util::long(&entity.nbt, "LaunchedAt"));
+            let t = |n: i64| rules::scene_lid(launched, n, rpm, data.horizontal, data.vertical);
+            let now = tick.floor() as i64;
+            t(now) + (t(now + 1) - t(now)) * (tick - tick.floor())
+        }
+        None => {
+            let t = |n: i64| lid_at(&data, n, rpm);
+            t(now) + (t(now + 1) - t(now)) * partial
+        }
+    };
     let angle = lid * 70.0;
     let turn = 180.0 + angle_of(facing);
     draw.push();

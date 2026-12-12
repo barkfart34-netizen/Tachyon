@@ -58,7 +58,7 @@ fn is_controller(stack: &ItemStack) -> bool {
     &*stack.item == rules::CONTROLLER
 }
 
-fn items_of(stack: &ItemStack) -> Vec<Option<ItemStack>> {
+pub(super) fn items_of(stack: &ItemStack) -> Vec<Option<ItemStack>> {
     match stack.data().and_then(|d| d.other(rules::COMPONENT)) {
         Some(Tag::Compound(tag)) => items_of_tag(tag),
         _ => vec![None; rules::FREQUENCY_SLOTS],
@@ -81,7 +81,7 @@ pub(super) fn items_of_tag(tag: &Compound) -> Vec<Option<ItemStack>> {
     slots
 }
 
-fn tag_of_items(slots: &[Option<ItemStack>]) -> Compound {
+pub(super) fn tag_of_items(slots: &[Option<ItemStack>]) -> Compound {
     let mut items = Vec::new();
     for (slot, stack) in slots.iter().enumerate() {
         if let Some(stack) = stack

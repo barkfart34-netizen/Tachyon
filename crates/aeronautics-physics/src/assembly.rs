@@ -85,6 +85,9 @@ pub fn assemble_connected(
             suspension_stiffness: 0.0,
             steering_limit_deg: 0.0,
             throttle_level: 0.0,
+            altitude_min: 0.0,
+            altitude_max: 0.0,
+            velocity_max: 0.0,
         });
 
         for delta in [

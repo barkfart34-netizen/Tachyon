@@ -363,7 +363,7 @@ pub fn extract(
 }
 
 /// Gives back a stack taken by mistake; what the container won't take drops at its block.
-fn put_back(host: &mut dyn Host, pos: Pos, face: Dir, stack: ItemStack) {
+pub(crate) fn put_back(host: &mut dyn Host, pos: Pos, face: Dir, stack: ItemStack) {
     let rest = host.insert_item(pos, util::direction(face), stack);
     if let Some(rest) = rest {
         util::spawn_item(host, util::centre(pos), &rest, [0.0; 3], 10);

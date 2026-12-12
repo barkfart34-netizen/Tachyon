@@ -34,7 +34,7 @@ pub(crate) fn draw_shifted(
 }
 const SHAFT_HALF: &str = "create:block/shaft_half";
 const CRANK_HANDLE: &str = "create:block/hand_crank/handle";
-const WHEEL: &str = "create:block/water_wheel/wheel";
+pub(crate) const WHEEL: &str = "create:block/water_wheel/wheel";
 pub const MODELS: [&str; 3] = [SHAFT_HALF, CRANK_HANDLE, WHEEL];
 
 /// The half-shaft and crank handle models point south at rest.
@@ -95,6 +95,8 @@ fn tooth_phase(pos: Pos, axis: Axis, large: bool) -> f32 {
     }
 }
 
+/// `material` is the plank block a Water Wheel is made of (`WaterWheelBlockEntity.material`, a Ponder scene sets it), drawn as
+/// that wood (`rules::wheel_material`).
 pub fn block(
     host: &dyn Host,
     draw: &mut BlockEntityDraw,
@@ -102,6 +104,7 @@ pub fn block(
     pos: Pos,
     rpm: f32,
     angle: Option<f32>,
+    material: Option<&str>,
 ) {
     let turn = rpm * 0.3; // Degrees per tick.
     match kind {
@@ -159,7 +162,7 @@ pub fn block(
                 Axis::Z => draw.rotate_about(Axis::X.unit(), 90.0, CENTRE),
                 Axis::Y => {}
             }
-            host.draw_model(draw, WHEEL, 0xFF_FFFF);
+            host.draw_model(draw, &create_kinetics::rules::wheel_material::model(WHEEL, material), 0xFF_FFFF);
             draw.pop();
         }
         // Drawn with its items by `belt::draw`.

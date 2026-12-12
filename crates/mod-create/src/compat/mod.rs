@@ -22,7 +22,7 @@ include!("types_names.rs");
 
 pub mod adapter;
 mod host_services;
-pub use host_services::register_particles;
+pub use host_services::{add_client_particle, register_particles};
 pub mod events;
 pub mod items;
 pub mod client;
@@ -69,9 +69,41 @@ pub fn guarded<R>(hook: &'static str, module: usize, fallback: R, call: impl FnO
 /// Records, once per name, that something asked the compatibility layer for what the new API has no match for.
 /// The names it has seen are in `MIGRATION.md`'s gap list.
 pub fn gap(name: &'static str) {
-    static SEEN: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
-    let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut seen = GAPS_SEEN.lock().unwrap_or_else(PoisonError::into_inner);
     if seen.insert(name) {
         eprintln!("create: compat gap: Host::{name} has no match in the new API (neutral value returned)");
+    }
+}
+
+static GAPS_SEEN: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+
+/// The gaps hit so far (a mod's `eprintln!` never reaches the game's log, so `/createdebug` shows them in chat).
+pub fn gaps_seen() -> Vec<&'static str> {
+    GAPS_SEEN.lock().unwrap_or_else(PoisonError::into_inner).iter().copied().collect()
+}
+
+/// Counters for the particle path, read by `/createdebug` (particles were never seen in game).
+pub mod fx_stats {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    pub static NO_KEY: AtomicU64 = AtomicU64::new(0);
+    pub static CLIENT_TRUE: AtomicU64 = AtomicU64::new(0);
+    pub static CLIENT_FALSE: AtomicU64 = AtomicU64::new(0);
+    pub static SEND_TRUE: AtomicU64 = AtomicU64::new(0);
+    pub static SEND_FALSE: AtomicU64 = AtomicU64::new(0);
+    pub static SEND_NO_LEVEL: AtomicU64 = AtomicU64::new(0);
+    pub static SEND_NO_SERVER: AtomicU64 = AtomicU64::new(0);
+    pub static BURNER_TICKS: AtomicU64 = AtomicU64::new(0);
+    pub static BURNER_NO_HEAT: AtomicU64 = AtomicU64::new(0);
+    pub static BURNER_PUFFS: AtomicU64 = AtomicU64::new(0);
+    pub fn bump(counter: &AtomicU64) {
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+    pub fn report() -> String {
+        let r = |c: &AtomicU64| c.load(Ordering::Relaxed);
+        format!(
+            "fx: no_key {} client ok/false {}/{} send ok/false/no_level/no_server {}/{}/{}/{} burner ticks/no_heat/puffs {}/{}/{}",
+            r(&NO_KEY), r(&CLIENT_TRUE), r(&CLIENT_FALSE), r(&SEND_TRUE), r(&SEND_FALSE), r(&SEND_NO_LEVEL),
+            r(&SEND_NO_SERVER), r(&BURNER_TICKS), r(&BURNER_NO_HEAT), r(&BURNER_PUFFS)
+        )
     }
 }

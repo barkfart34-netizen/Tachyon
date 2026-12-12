@@ -216,7 +216,7 @@ fn tick_whistle(host: &mut dyn Host, event: &mut BlockEntityTickEvent<'_>) {
                 util::create_sound_at(host, "chiff", pos, 0.175, chiff_pitch);
             }
             // `SoundSource.RECORDS` (2); the sample carries 64 blocks (`attenuationDistance`).
-            host.play_sound(size.sound(), util::centre(pos), 2, 4.0, pitch);
+            util::create_sound_at(host, size.sound().trim_start_matches("create:"), pos, 4.0, pitch);
             PLAYED.lock().unwrap_or_else(PoisonError::into_inner).insert(key, now);
         }
     } else {

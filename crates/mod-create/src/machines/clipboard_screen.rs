@@ -1,637 +1,348 @@
-//! The client's custom screen for the Clipboard (`ClipboardScreen`).
-//! Displays parchment checklist pages with checkboxes, inline text editing, item icons, and multi-page navigation.
+//! The Clipboard's screen (`ClipboardScreen`, `ClipboardEditPacket`): the server opens it with the pages on
+//! `create:clipboard_open` when the clipboard is used (in the hand or placed), the client edits them in the window the rules lay
+//! out (`rules::clipboard_screen`, drawn on `clipboard.png`) and says the result on `create:clipboard_edit` when the screen
+//! closes (and, for a placed clipboard, whenever the pages changed). The `/clipboard` commands keep working.
+//!
+//! Known differences from Create, for the README (more in the rules' header):
+//! - The page buttons are flat arrows (vanilla's `PageButton` sprites are not in the GUI atlas for a mod).
+//! - The page number is drawn in a plain grey, not Create's 25 % white.
+//! - A held clipboard's edit reaches the stack at its next inventory tick, as the commands' did.
 
+use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
-use create_kinetics::rules::clipboard::{self as rules, Content, Entry};
-use create_kinetics::rules::trains::station_screen::TextField;
-use crate::compat::{
-    ClientTickPostEvent, Flow, Hooks, Host, NetFromServerEvent, ScreenCharTypedPreEvent,
-    ScreenClosingEvent, ScreenKeyPressedPreEvent, ScreenMouseButtonPressedPreEvent,
-    ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, Text,
-};
+use create_kinetics::rules::clipboard::Content;
+use create_kinetics::rules::clipboard_screen::{self as rules, at, colour, Editor, Ticked};
+use create_kinetics::rules::gui_textures as tex;
+use create_kinetics::rules::gui_textures_logistics as gui;
+use create_kinetics::rules::ui_sounds::UiSound;
+use crate::compat::{Hooks, Host, NetFromClientEvent, NetFromServerEvent, PlayerTickEvent};
 
-use super::create_gui::{
-    self as gui, clean_wire, BtnStyle, UiRect, FRAME_BRASS, FRAME_PARCHMENT, PANEL_PARCHMENT,
-    ROW_PARCHMENT, TEXT_DARK, TEXT_MUTED, TEXT_RED, WOOD_BOARD, WOOD_TRIM,
-};
+use super::clipboard as store;
+use super::screen_kit::{self as kit, Ctx, ModScreen, CONTROL, SHIFT};
+use super::soundscape::ui_sound;
 
-pub const OPEN_CHANNEL: &str = "create:clip_open";
-pub const SAVE_CHANNEL: &str = "create:clip_save";
+pub use create_kinetics::rules::clipboard_screen::Target;
 
-const TAG: &str = "clipboard";
-const SEP: char = '\u{1f}';
-const PAGE_SEP: char = '\u{1e}';
-const ENTRY_SEP: char = '\u{1d}';
-const FIELD_SEP: char = '\u{1c}';
+const OPEN: &str = "create:clipboard_open";
+const EDIT: &str = "create:clipboard_edit";
+/// `canInteractWithBlock(pos, 10)`.
+const REACH: f64 = 10.0;
 
-const PANEL_W: i32 = 284;
-const PANEL_H: i32 = 248;
-
-struct Screen;
+struct Screens;
 
 pub fn hooks() -> Box<dyn Hooks> {
-    Box::new(Screen)
+    Box::new(Screens)
 }
 
-// --- wire codecs ------------------------------------------------------------------------------------------------
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SaveClipboard {
-    pub content: Content,
-    /// `0` = none, `1` = checked sound, `2` = erased sound.
-    pub sound_delta: u8,
+/// Sends the screen to the player; false when it could not be sent.
+pub fn open(host: &mut dyn Host, uuid: u128, target: Target, content: &Content) -> bool {
+    host.net_send_to_player(uuid, OPEN, rules::encode(target, content).as_bytes()).is_ok()
 }
 
-fn clean_clip_field(s: &str) -> String {
-    clean_wire(s)
-        .chars()
-        .filter(|c| !matches!(*c, ENTRY_SEP | FIELD_SEP))
-        .collect()
-}
+static INBOX: Mutex<Option<HashMap<u128, Vec<(Target, Content)>>>> = Mutex::new(None);
 
-fn encode_content_wire(content: &Content) -> String {
-    let pages_wire = content
-        .pages
-        .iter()
-        .map(|page| {
-            page.iter()
-                .map(|entry| {
-                    let (icon_id, icon_n) = match &entry.icon {
-                        Some((id, n)) => (clean_clip_field(id), n.to_string()),
-                        None => (String::new(), "0".to_owned()),
-                    };
-                    format!(
-                        "{}{f}{}{f}{}{f}{}",
-                        u8::from(entry.checked),
-                        clean_clip_field(&entry.text),
-                        icon_id,
-                        icon_n,
-                        f = FIELD_SEP,
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(&ENTRY_SEP.to_string())
-        })
-        .collect::<Vec<_>>()
-        .join(&PAGE_SEP.to_string());
-    format!("{}{SEP}{}{SEP}{pages_wire}", u8::from(content.read_only), content.page)
-}
+impl Hooks for Screens {
+    /// The client: the screen to open.
+    fn net_from_server(&self, host: &mut dyn Host, event: &mut NetFromServerEvent<'_>) {
+        if event.channel != OPEN || !host.window() {
+            return;
+        }
+        let Some((target, content)) = std::str::from_utf8(event.data).ok().and_then(rules::decode) else { return };
+        kit::open(host, Box::new(ClipboardScreen::new(target, &content)));
+    }
 
-fn decode_content_wire(read_only_raw: &str, page_raw: &str, pages_raw: &str) -> Option<Content> {
-    let read_only = read_only_raw == "1";
-    let mut pages = Vec::new();
-    if !pages_raw.is_empty() {
-        for raw_page in pages_raw.split(PAGE_SEP) {
-            let mut entries = Vec::new();
-            for raw_entry in raw_page.split(ENTRY_SEP) {
-                if raw_entry.is_empty() {
-                    continue;
-                }
-                let mut parts = raw_entry.splitn(4, FIELD_SEP);
-                let checked = parts.next()? == "1";
-                let text = parts.next()?.chars().take(rules::MAX_TEXT).collect();
-                let icon_id = parts.next()?;
-                let icon_n: i32 = parts.next()?.parse().ok()?;
-                let icon = (!icon_id.is_empty()).then(|| (icon_id.to_owned(), icon_n.max(1)));
-                if entries.len() < rules::MAX_ENTRIES_PER_PAGE {
-                    entries.push(Entry { checked, text, icon });
-                }
-            }
-            pages.push(entries);
+    /// The server: what the screen says, kept for the player's own tick.
+    fn net_from_client(&self, _: &mut dyn Host, event: &mut NetFromClientEvent<'_>) {
+        if event.channel != EDIT {
+            return;
+        }
+        let Some(message) = std::str::from_utf8(event.data).ok().and_then(rules::decode) else { return };
+        let mut inbox = INBOX.lock().unwrap_or_else(PoisonError::into_inner);
+        let queue = inbox.get_or_insert_with(HashMap::new).entry(event.player).or_default();
+        if queue.len() < 8 {
+            queue.push(message);
         }
     }
-    if pages.is_empty() {
-        pages.push(Vec::new());
+
+    /// `ClipboardEditPacket.applySettings`: into the held clipboard or the placed one the player can reach.
+    fn player_tick(&self, host: &mut dyn Host, _: &mut PlayerTickEvent) {
+        let Some(player) = host.acting_player() else { return };
+        let messages = {
+            let mut inbox = INBOX.lock().unwrap_or_else(PoisonError::into_inner);
+            match inbox.as_mut() {
+                Some(map) => map.remove(&player.uuid).unwrap_or_default(),
+                None => return,
+            }
+        };
+        for (target, sent) in messages {
+            match target {
+                Target::Held => {
+                    let Some(stack) = host.held_stack(player.uuid).filter(store::is_clipboard_item) else { continue };
+                    if let Some(content) = rules::accept(&store::content_of_stack(&stack), sent) {
+                        store::store_held(player.uuid, &content);
+                    }
+                }
+                Target::Block(pos) => {
+                    let centre = [pos[0] as f64 + 0.5, pos[1] as f64 + 0.5, pos[2] as f64 + 0.5];
+                    let d: f64 = (0..3).map(|i| (player.position[i] - centre[i]).powi(2)).sum::<f64>().sqrt();
+                    if d > REACH + 4.0 {
+                        continue;
+                    }
+                    let Some(existing) = store::content_of_block(&*host, pos) else { continue };
+                    if let Some(content) = rules::accept(&existing, sent) {
+                        store::store_block(host, pos, &content);
+                    }
+                }
+            }
+        }
     }
-    let page = page_raw.parse::<usize>().unwrap_or(0).min(pages.len() - 1);
-    Some(Content { pages, read_only, page })
 }
 
-pub fn encode_open(content: &Content) -> String {
-    format!("clipO1{SEP}{}", encode_content_wire(content))
-}
+// --- the client's screen ------------------------------------------------------------------------------------------------
 
-pub fn decode_open(text: &str) -> Option<Content> {
-    let mut it = text.splitn(4, SEP);
-    if it.next()? != "clipO1" {
-        return None;
-    }
-    decode_content_wire(it.next()?, it.next()?, it.next()?)
-}
-
-pub fn encode_save(save: &SaveClipboard) -> String {
-    format!("clipS1{SEP}{}{SEP}{}", save.sound_delta, encode_content_wire(&save.content))
-}
-
-pub fn decode_save(text: &str) -> Option<SaveClipboard> {
-    let mut it = text.splitn(5, SEP);
-    if it.next()? != "clipS1" {
-        return None;
-    }
-    let sound_delta: u8 = it.next()?.parse().ok()?;
-    let content = decode_content_wire(it.next()?, it.next()?, it.next()?)?;
-    Some(SaveClipboard { content, sound_delta })
-}
-
-// --- open screen state ------------------------------------------------------------------------------------------
-
-struct Open {
-    content: Content,
-    fields: Vec<TextField>,
-    sound_delta: u8,
-    size: [i32; 2],
+struct ClipboardScreen {
+    target: Target,
+    editor: Editor,
+    frame: u32,
+    closed: bool,
     close: bool,
 }
 
-impl Open {
-    fn from_content(mut content: Content) -> Self {
-        if content.pages.is_empty() {
-            content.pages.push(Vec::new());
-        }
-        content.page = content.page.min(content.pages.len() - 1);
-        let mut open = Self {
-            content,
-            fields: Vec::new(),
-            sound_delta: 0,
-            size: [0, 0],
-            close: false,
-        };
-        open.rebuild_fields();
-        open
+impl ClipboardScreen {
+    fn new(target: Target, content: &Content) -> ClipboardScreen {
+        ClipboardScreen { target, editor: Editor::new(content), frame: 0, closed: false, close: false }
     }
 
-    fn origin(&self) -> (i32, i32) {
-        gui::screen_origin(self.size, PANEL_W, PANEL_H)
-    }
-
-    fn page_idx(&self) -> usize {
-        self.content.page.min(self.content.pages.len().saturating_sub(1))
-    }
-
-    fn sync_fields_to_content(&mut self) {
-        let p = self.page_idx();
-        if let Some(entries) = self.content.pages.get_mut(p) {
-            for (i, field) in self.fields.iter().enumerate() {
-                if let Some(entry) = entries.get_mut(i) {
-                    entry.text = field.value();
-                }
-            }
-        }
-    }
-
-    fn rebuild_fields(&mut self) {
-        let p = self.page_idx();
-        self.fields = self
-            .content
-            .pages
-            .get(p)
-            .map(|entries| {
-                entries
-                    .iter()
-                    .map(|e| {
-                        let mut f = TextField::new(rules::MAX_TEXT);
-                        f.set(&e.text);
-                        f
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-    }
-
-    fn focused_index(&self) -> Option<usize> {
-        self.fields.iter().position(|f| f.focused)
-    }
-
-    fn unfocus_all(&mut self) {
-        for f in &mut self.fields {
-            f.focus(false);
-        }
-        self.sync_fields_to_content();
-    }
-
-    fn switch_page(&mut self, next_page: usize) {
-        self.unfocus_all();
-        if self.content.pages.is_empty() {
-            self.content.pages.push(Vec::new());
-        }
-        self.content.page = next_page.min(self.content.pages.len() - 1);
-        self.rebuild_fields();
-    }
-
-    fn add_line_and_focus(&mut self) {
-        if self.content.read_only {
-            return;
-        }
-        self.unfocus_all();
-        let p = self.page_idx();
-        if self.content.pages[p].len() >= rules::MAX_ENTRIES_PER_PAGE {
-            return;
-        }
-        self.content.pages[p].push(Entry::default());
-        self.rebuild_fields();
-        if let Some(last) = self.fields.last_mut() {
-            last.focus(true);
-        }
-    }
-
-    fn save_and_close(&mut self) {
-        self.unfocus_all();
-        send(SaveClipboard {
-            content: self.content.clone(),
-            sound_delta: self.sound_delta,
-        });
-        self.close = true;
+    fn send(&mut self) {
+        kit::send(EDIT, rules::encode(self.target, &self.editor.finish()));
+        self.editor.dirty = false;
     }
 }
 
-static CLIENT: Mutex<Option<Open>> = Mutex::new(None);
-static OUTBOX: Mutex<Vec<SaveClipboard>> = Mutex::new(Vec::new());
-
-fn client() -> std::sync::MutexGuard<'static, Option<Open>> {
-    CLIENT.lock().unwrap_or_else(PoisonError::into_inner)
+/// An `IconButton`'s background and icon: false when the sheets are missing.
+fn icon_button(c: &mut Ctx<'_>, x: i32, y: i32, icon: tex::Gui) -> bool {
+    let hovered = c.inside(x, y, 18, 18);
+    let background = tex::button_background(true, hovered, false, false);
+    c.blit_all(&tex::icon_button(x, y, false, background, icon))
 }
 
-fn send(msg: SaveClipboard) {
-    OUTBOX.lock().unwrap_or_else(PoisonError::into_inner).push(msg);
+fn flat_button(c: &mut Ctx<'_>, x: i32, y: i32, w: i32, h: i32, label: &str) {
+    let hovered = c.inside(x, y, w, h);
+    c.fill(x - 1, y - 1, w + 2, h + 2, 0xFF_8C7A5E);
+    c.fill(x, y, w, h, if hovered { 0xFF_E6DABF } else { 0xFF_B3A488 });
+    let lw = c.text_width(label) as i32;
+    c.text(label, x + (w - lw) / 2, y + (h - 8) / 2, 0x30_2820, false);
 }
 
-struct RowLayout {
-    check: UiRect,
-    icon_at: Option<(i32, i32)>,
-    field: UiRect,
-    delete: UiRect,
-    full_add: UiRect,
-}
-
-fn row_layout(left: i32, top: i32, idx: usize, has_icon: bool, read_only: bool) -> RowLayout {
-    let y = top + 36 + idx as i32 * 21;
-    let check = UiRect::new(left + 16, y, 20, 19);
-    let icon_at = has_icon.then_some((left + 39, y + 2));
-    let field_x = if has_icon { left + 60 } else { left + 39 };
-    let field_right = if read_only { left + PANEL_W - 16 } else { left + PANEL_W - 40 };
-    let field = UiRect::new(field_x, y, (field_right - field_x).max(40), 19);
-    let delete = UiRect::new(left + PANEL_W - 36, y, 20, 19);
-    let full_add = UiRect::new(left + 16, y, PANEL_W - 32, 19);
-    RowLayout { check, icon_at, field, delete, full_add }
-}
-
-fn page_bar_rects(left: i32, top: i32) -> (UiRect, UiRect, UiRect, UiRect, UiRect) {
-    let y = top + 190;
-    (
-        UiRect::new(left + 16, y, 22, 20),
-        UiRect::new(left + 84, y, 22, 20),
-        UiRect::new(left + 112, y, 50, 20),
-        UiRect::new(left + 166, y, 50, 20),
-        UiRect::new(left + 220, y, 48, 20),
-    )
-}
-
-fn footer_rects(left: i32, top: i32) -> (UiRect, UiRect, UiRect) {
-    let y = top + 214;
-    (
-        UiRect::new(left + 16, y, 54, 22),
-        UiRect::new(left + 148, y, 56, 22),
-        UiRect::new(left + 208, y, 60, 22),
-    )
-}
-
-impl Hooks for Screen {
-    fn net_from_server(&self, host: &mut dyn Host, event: &mut NetFromServerEvent<'_>) {
-        if event.channel != OPEN_CHANNEL {
-            return;
+impl ModScreen for ClipboardScreen {
+    fn render(&mut self, c: &mut Ctx<'_>) {
+        self.frame += 1;
+        let [w, h] = c.size;
+        c.fill(0, 0, w, h, 0x60_101010);
+        let (x, y) = rules::corner(w, h);
+        if !c.blit(&gui::CLIPBOARD.render(x, y)) {
+            c.fill(x + 30, y + 20, 196, 224, 0xFF_6B4F2A);
+            c.fill(x + 36, y + 40, 184, 196, 0xFF_E8DCC0);
         }
-        let Ok(text) = std::str::from_utf8(event.data) else { return };
-        let Some(content) = decode_open(text) else { return };
-        if gui::open(host, TAG) {
-            *client() = Some(Open::from_content(content));
-        }
-    }
+        let pages = self.editor.pages.len();
+        let indicator = format!("{} / {}", self.editor.page + 1, pages);
+        c.text(&indicator, x + at::PAGE_INDICATOR.0, y + at::PAGE_INDICATOR.1, 0xA8A8A8, false);
 
-    fn client_tick_post(&self, host: &mut dyn Host, _: &mut ClientTickPostEvent) {
-        if !host.window() {
-            return;
-        }
-        let pending = std::mem::take(&mut *OUTBOX.lock().unwrap_or_else(PoisonError::into_inner));
-        for msg in pending {
-            let _ = host.net_send_to_server(SAVE_CHANNEL, encode_save(&msg).as_bytes());
-        }
-        let close_now = {
-            let mut c = client();
-            if c.is_some() && gui::sync_closed(&*host, TAG) {
-                *c = None;
-                return;
-            }
-            let Some(open) = c.as_mut() else { return };
-            if open.close {
-                *c = None;
-                true
+        let measure = |s: &str| c.host.text_width(s);
+        let editing = self.editor.editing;
+        let mut yy = y;
+        let entries = self.editor.entries().to_vec();
+        let mut cursor_at: Option<(i32, i32, bool)> = None;
+        for (i, entry) in entries.iter().enumerate() {
+            let icon_offset = if entry.icon.is_some() { 16 } else { 0 };
+            let address = rules::is_address(&entry.text);
+            let shown = if address { rules::address_text(&entry.text) } else { entry.text.as_str() };
+            if address {
+                let plate = if entry.checked { gui::CLIPBOARD_ADDRESS_INACTIVE } else { gui::CLIPBOARD_ADDRESS };
+                c.gui(&plate, x + at::ADDRESS.0, yy + at::ADDRESS.1);
             } else {
-                false
-            }
-        };
-        if close_now {
-            gui::close(host, TAG);
-        }
-    }
-
-    fn screen_closing(&self, _: &dyn Host, event: &mut ScreenClosingEvent<'_>) {
-        if event.screen.id == "mod" {
-            *client() = None;
-            gui::on_screen_closing(TAG);
-        }
-    }
-
-    fn screen_render_post(&self, host: &dyn Host, event: &mut ScreenRenderPostEvent<'_>) {
-        if event.screen.id != "mod" || !gui::is_active(host, TAG) {
-            return;
-        }
-        let mut c = client();
-        let Some(open) = c.as_mut() else { return };
-        open.size = [event.batch.width as i32, event.batch.height as i32];
-        draw(host, event, open);
-    }
-
-    fn screen_mouse_button_pressed_pre(&self, host: &dyn Host, event: &mut ScreenMouseButtonPressedPreEvent<'_>) -> Flow {
-        if event.screen.id != "mod" || !gui::is_active(host, TAG) {
-            return Flow::Continue;
-        }
-        let mut c = client();
-        let Some(open) = c.as_mut() else { return Flow::Continue };
-        if open.size[0] == 0 {
-            return Flow::Cancel;
-        }
-        let (left, top) = open.origin();
-        let mouse = event.screen.mouse;
-        let ro = open.content.read_only;
-        let p = open.page_idx();
-        let len = open.content.pages[p].len();
-
-        for i in 0..len {
-            let has_icon = open.content.pages[p][i].icon.is_some();
-            let rl = row_layout(left, top, i, has_icon, ro);
-            if rl.check.contains(mouse) {
-                if !ro {
-                    open.unfocus_all();
-                    let now = !open.content.pages[p][i].checked;
-                    open.content.pages[p][i].checked = now;
-                    open.sound_delta = if now { 1 } else { 2 };
+                c.text("\u{25A1}", x + at::CHECKBOX.0, yy + at::CHECKBOX.1, colour::BOX, false);
+                if entry.checked {
+                    c.text("\u{2714}", x + at::CHECKBOX.0, yy + at::CHECKBOX.1 - 1, colour::TICKED, false);
                 }
-                return Flow::Cancel;
             }
-            if !ro && rl.field.contains(mouse) {
-                let was_focused = open.fields.get(i).is_some_and(|f| f.focused);
-                open.unfocus_all();
-                if let Some(field) = open.fields.get_mut(i) {
-                    field.focus(true);
-                    if was_focused {
-                        field.select_all();
-                    }
+            let width = if icon_offset > 0 { rules::TEXT_WIDTH_ICON } else { rules::TEXT_WIDTH };
+            let lines = rules::split_lines(shown, width, &measure);
+            if lines.is_empty() {
+                if editing == Some(i) && !address {
+                    cursor_at = Some((x + at::TEXT_X + icon_offset, yy + at::TEXT_Y, true));
                 }
-                return Flow::Cancel;
+                yy += rules::MIN_ENTRY;
+                continue;
             }
-            if !ro && rl.delete.contains(mouse) {
-                open.unfocus_all();
-                open.content.pages[p].remove(i);
-                open.rebuild_fields();
-                return Flow::Cancel;
+            if let Some((icon, _)) = &entry.icon {
+                c.item(icon, x + at::ICON_X, yy + at::TEXT_Y);
             }
-        }
-
-        if !ro && len < rules::MAX_ENTRIES_PER_PAGE {
-            let rl = row_layout(left, top, len, false, ro);
-            if rl.full_add.contains(mouse) {
-                open.add_line_and_focus();
-                return Flow::Cancel;
-            }
-        }
-
-        let (prev_btn, next_btn, add_line_btn, new_page_btn, rem_page_btn) = page_bar_rects(left, top);
-        let page_count = open.content.pages.len();
-        if prev_btn.contains(mouse) && page_count > 1 {
-            open.switch_page(if p == 0 { page_count - 1 } else { p - 1 });
-            return Flow::Cancel;
-        }
-        if next_btn.contains(mouse) && page_count > 1 {
-            open.switch_page((p + 1) % page_count);
-            return Flow::Cancel;
-        }
-        if !ro && add_line_btn.contains(mouse) && len < rules::MAX_ENTRIES_PER_PAGE {
-            open.add_line_and_focus();
-            return Flow::Cancel;
-        }
-        if !ro && new_page_btn.contains(mouse) {
-            open.unfocus_all();
-            open.content.pages.push(Vec::new());
-            let new_idx = open.content.pages.len() - 1;
-            open.switch_page(new_idx);
-            return Flow::Cancel;
-        }
-        if !ro && rem_page_btn.contains(mouse) {
-            open.unfocus_all();
-            if open.content.pages.len() <= 1 {
-                open.content.pages[0].clear();
-                open.content.page = 0;
+            let chars: Vec<char> = shown.chars().collect();
+            let colour = if entry.checked {
+                if address { colour::BOX_TICKED } else { colour::TICKED }
             } else {
-                open.content.pages.remove(p);
-                open.content.page = p.min(open.content.pages.len() - 1);
-            }
-            open.rebuild_fields();
-            return Flow::Cancel;
-        }
-
-        let (clear_btn, close_btn, save_btn) = footer_rects(left, top);
-        if !ro && clear_btn.contains(mouse) {
-            open.unfocus_all();
-            open.content = Content {
-                pages: vec![Vec::new()],
-                read_only: false,
-                page: 0,
+                colour::TEXT
             };
-            open.rebuild_fields();
-            return Flow::Cancel;
+            // An address is drawn without its `#`: the cursor's index shifts by what was taken off.
+            let shift = entry.text.chars().count() - chars.len();
+            for (n, (s, e)) in lines.iter().enumerate() {
+                let line: String = chars[*s..*e].iter().collect();
+                c.text(&line, x + at::TEXT_X + icon_offset, yy + at::TEXT_Y, colour, false);
+                if editing == Some(i) && n == rules::line_of(&lines, self.editor.cursor.saturating_sub(shift)) {
+                    let col = self.editor.cursor.saturating_sub(shift).clamp(*s, *e);
+                    let before: String = chars[*s..col].iter().collect();
+                    let at_end = col == chars.len();
+                    cursor_at = Some((x + at::TEXT_X + icon_offset + c.text_width(&before) as i32, yy + at::TEXT_Y, at_end));
+                }
+                yy += rules::LINE;
+            }
+            yy += 3;
         }
-        if close_btn.contains(mouse) {
-            open.close = true;
-            return Flow::Cancel;
-        }
-        if save_btn.contains(mouse) {
-            open.save_and_close();
-            return Flow::Cancel;
-        }
-
-        open.unfocus_all();
-        Flow::Cancel
-    }
-
-    fn screen_mouse_scrolled_pre(&self, host: &dyn Host, event: &mut ScreenMouseScrolledPreEvent<'_>) -> Flow {
-        if event.screen.id != "mod" || !gui::is_active(host, TAG) {
-            return Flow::Continue;
-        }
-        let mut c = client();
-        let Some(open) = c.as_mut() else { return Flow::Continue };
-        let count = open.content.pages.len();
-        if count > 1 {
-            let p = open.page_idx();
-            let next = if event.scroll[1] > 0.0 {
-                if p == 0 { count - 1 } else { p - 1 }
+        if let Some((cx, cy, at_end)) = cursor_at
+            && self.frame / 6 % 2 == 0
+        {
+            if at_end {
+                c.text("_", cx, cy, 0, false);
             } else {
-                (p + 1) % count
-            };
-            open.switch_page(next);
-        }
-        Flow::Cancel
-    }
-
-    fn screen_char_typed_pre(&self, host: &dyn Host, event: &mut ScreenCharTypedPreEvent<'_>) -> Flow {
-        if event.screen.id != "mod" || !gui::is_active(host, TAG) {
-            return Flow::Continue;
-        }
-        let mut c = client();
-        let Some(open) = c.as_mut() else { return Flow::Continue };
-        if !open.content.read_only
-            && let Some(idx) = open.focused_index()
-            && let Some(field) = open.fields.get_mut(idx)
-        {
-            field.insert(event.c);
-            open.sync_fields_to_content();
-        }
-        Flow::Cancel
-    }
-
-    fn screen_key_pressed_pre(&self, host: &dyn Host, event: &mut ScreenKeyPressedPreEvent<'_>) -> Flow {
-        if event.screen.id != "mod" || !gui::is_active(host, TAG) {
-            return Flow::Continue;
-        }
-        let mut c = client();
-        let Some(open) = c.as_mut() else { return Flow::Continue };
-        if let Some(idx) = open.focused_index() {
-            if event.key == "key.keyboard.escape" || event.key == "key.keyboard.enter" || event.key == "key.keyboard.kp.enter" {
-                open.unfocus_all();
-                return Flow::Cancel;
-            }
-            if let Some(field) = open.fields.get_mut(idx) {
-                field.key(event.key);
-                open.sync_fields_to_content();
-            }
-            return Flow::Cancel;
-        }
-        if event.key == "key.keyboard.escape" {
-            return Flow::Continue;
-        }
-        if event.key == "key.keyboard.enter" || event.key == "key.keyboard.kp.enter" {
-            open.save_and_close();
-            return Flow::Cancel;
-        }
-        Flow::Cancel
-    }
-}
-
-fn draw(host: &dyn Host, event: &mut ScreenRenderPostEvent<'_>, open: &Open) {
-    gui::fill(host, event, UiRect::new(0, 0, open.size[0], open.size[1]), gui::DIM);
-    let (left, top) = open.origin();
-
-    // Wooden clipboard backing + brass clip + inner parchment sheet.
-    gui::panel(host, event, UiRect::new(left, top + 6, PANEL_W, PANEL_H - 6), WOOD_TRIM, WOOD_BOARD);
-    gui::panel(host, event, UiRect::new(left + 10, top + 14, PANEL_W - 20, PANEL_H - 22), FRAME_PARCHMENT, PANEL_PARCHMENT);
-    gui::panel(host, event, UiRect::new(left + (PANEL_W - 96) / 2, top, 96, 12), WOOD_TRIM, FRAME_BRASS);
-
-    let p = open.page_idx();
-    let total = open.content.pages.len();
-    let ro = open.content.read_only;
-    host.text(event.batch, "Clipboard", [(left + 16) as f32, (top + 20) as f32], TEXT_DARK, false);
-    if ro {
-        host.text(event.batch, "READ ONLY", [(left + 84) as f32, (top + 20) as f32], TEXT_RED, false);
-    }
-    let page_title = format!("Page {}/{}", p + 1, total);
-    let pw = host.text_width(&page_title);
-    host.text(event.batch, &page_title, [(left + PANEL_W - 16) as f32 - pw, (top + 20) as f32], TEXT_MUTED, false);
-
-    let mut tip: Option<Vec<String>> = None;
-    let entries = &open.content.pages[p];
-    for (i, entry) in entries.iter().enumerate() {
-        let rl = row_layout(left, top, i, entry.icon.is_some(), ro);
-        let check_style = if entry.checked { BtnStyle::Primary } else { BtnStyle::Parchment };
-        let check_lbl = if entry.checked { "v" } else { " " };
-        gui::button(host, event, rl.check, check_lbl, check_style, !ro);
-
-        if let Some((ix, iy)) = rl.icon_at
-            && let Some((icon_id, count)) = &entry.icon
-        {
-            host.item(event.batch, icon_id, [ix as f32, iy as f32], 14.0);
-            if *count > 1 {
-                host.text(event.batch, &count.to_string(), [(ix + 11) as f32, (iy + 7) as f32], TEXT_DARK, false);
+                c.fill(cx, cy - 1, 1, 10, 0xFF_000000);
             }
         }
 
-        if let Some(field) = open.fields.get(i) {
-            gui::text_field(host, event, rl.field, field, "Type note...", false);
+        // The buttons.
+        let clear = (x + at::CLEAR_BUTTON.0, y + at::CLEAR_BUTTON.1);
+        if !icon_button(c, clear.0, clear.1, gui::I_CLEAR_CHECKED) {
+            flat_button(c, clear.0, clear.1, 18, 18, "x");
         }
-        if !ro && gui::button(host, event, rl.delete, "x", BtnStyle::Danger, true) {
-            tip = Some(vec!["Remove entry".to_owned()]);
+        let close = (x + at::CLOSE_BUTTON.0, y + at::CLOSE_BUTTON.1);
+        if !icon_button(c, close.0, close.1, tex::I_PRIORITY_VERY_LOW) {
+            flat_button(c, close.0, close.1, 18, 18, "-");
+        }
+        if self.editor.can_go_forward() {
+            flat_button(c, x + at::FORWARD.0, y + at::FORWARD.1, at::PAGE_BUTTON.0, at::PAGE_BUTTON.1, ">");
+        }
+        if self.editor.can_go_back() {
+            flat_button(c, x + at::BACKWARD.0, y + at::BACKWARD.1, at::PAGE_BUTTON.0, at::PAGE_BUTTON.1, "<");
+        }
+        if c.inside(clear.0, clear.1, 18, 18) {
+            c.tooltip(vec!["Remove checked entries".to_owned()]);
+        } else if c.inside(close.0, close.1, 18, 18) {
+            c.tooltip(vec!["Close".to_owned()]);
         }
     }
 
-    if !ro && entries.len() < rules::MAX_ENTRIES_PER_PAGE {
-        let rl = row_layout(left, top, entries.len(), false, ro);
-        gui::fill(host, event, rl.full_add, FRAME_PARCHMENT);
-        gui::fill(host, event, rl.full_add.inset(1), ROW_PARCHMENT);
-        let lbl = "+ Tap to add checklist entry...";
-        host.text(event.batch, lbl, [(rl.full_add.x + 6) as f32, (rl.full_add.y + 6) as f32], 0x6E604A, false);
+    fn click(&mut self, host: &dyn Host, size: [i32; 2], mouse: [f32; 2], button: i32, _modifiers: u32) {
+        if button != 0 {
+            return;
+        }
+        let measure = |s: &str| host.text_width(s);
+        let (x, y) = rules::corner(size[0], size[1]);
+        let (mx, my) = (mouse[0] as i32, mouse[1] as i32);
+        let on = |p: (i32, i32), w: i32, h: i32| mx >= x + p.0 && mx < x + p.0 + w && my >= y + p.1 && my < y + p.1 + h;
+        if on(at::CLOSE_BUTTON, 18, 18) {
+            self.close = true;
+            return;
+        }
+        if on(at::CLEAR_BUTTON, 18, 18) {
+            self.editor.clear_checked();
+            return;
+        }
+        if self.editor.can_go_forward() && on(at::FORWARD, at::PAGE_BUTTON.0, at::PAGE_BUTTON.1) {
+            self.editor.change_page(true);
+            return;
+        }
+        if self.editor.can_go_back() && on(at::BACKWARD, at::PAGE_BUTTON.0, at::PAGE_BUTTON.1) {
+            self.editor.change_page(false);
+            return;
+        }
+        if let Some((entry, check)) = self.editor.hovered(mx - x, my - y, &measure) {
+            match self.editor.click(entry, check, &measure) {
+                Some(Ticked::Checked) => {
+                    let dice = (crate::util::random() % 1_000_000) as f32 / 1_000_000.0;
+                    ui_sound(UiSound { event: "create:clipboard_check", volume: 1.0, pitch: 0.95 + dice * 0.05 });
+                }
+                Some(Ticked::Cleared) => {
+                    let dice = (crate::util::random() % 1_000_000) as f32 / 1_000_000.0;
+                    ui_sound(UiSound { event: "create:clipboard_erase", volume: 1.0, pitch: 0.90 + dice * 0.2 });
+                }
+                None => {}
+            }
+        }
+        let Some(editing) = self.editor.editing else { return };
+        // Outside the board's paper the typing stops.
+        if mx < x + 58 - 8 || mx > x + 220 || my < y + 38 || my > y + 238 {
+            self.editor.editing = None;
+            return;
+        }
+        let icon = if self.editor.entries().get(editing).is_some_and(|e| e.icon.is_some()) { 16 } else { 0 };
+        let text_y = self.editor.offset_of(editing, &measure);
+        self.editor.click_in_text((mx - (x + at::TEXT_X + icon)) as f32, my - (y + at::TEXT_Y + text_y), &measure);
     }
 
-    let (prev_btn, next_btn, add_line_btn, new_page_btn, rem_page_btn) = page_bar_rects(left, top);
-    gui::button(host, event, prev_btn, "<", BtnStyle::Parchment, total > 1);
-    let mid_lbl = format!("{}/{}", p + 1, total);
-    let mw = host.text_width(&mid_lbl);
-    host.text(event.batch, &mid_lbl, [(left + 61) as f32 - mw / 2.0, (top + 196) as f32], TEXT_DARK, false);
-    gui::button(host, event, next_btn, ">", BtnStyle::Parchment, total > 1);
-    gui::button(host, event, add_line_btn, "+Line", BtnStyle::Parchment, !ro && entries.len() < rules::MAX_ENTRIES_PER_PAGE);
-    gui::button(host, event, new_page_btn, "+Page", BtnStyle::Parchment, !ro);
-    gui::button(host, event, rem_page_btn, "-Page", BtnStyle::Parchment, !ro);
-
-    let (clear_btn, close_btn, save_btn) = footer_rects(left, top);
-    gui::button(host, event, clear_btn, "Clear", BtnStyle::Danger, !ro);
-    gui::button(host, event, close_btn, "Close", BtnStyle::Normal, true);
-    gui::button(host, event, save_btn, "Save", BtnStyle::Primary, true);
-
-    if let Some(lines) = tip {
-        let lines: Vec<Text> = lines.into_iter().map(Text::literal).collect();
-        host.gui_tooltip(event.batch, &lines, event.screen.mouse);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn open_and_save_clipboard_round_trip_with_pages_and_icons() {
-        let content = Content {
-            pages: vec![
-                vec![
-                    Entry { checked: true, text: "Brass Casing".into(), icon: Some(("create:brass_casing".into(), 12)) },
-                    Entry { checked: false, text: "Shafts".into(), icon: None },
-                ],
-                vec![],
-            ],
-            read_only: false,
-            page: 1,
-        };
-        assert_eq!(decode_open(&encode_open(&content)), Some(content.clone()));
-
-        let save = SaveClipboard { content, sound_delta: 2 };
-        assert_eq!(decode_save(&encode_save(&save)), Some(save));
+    fn scroll(&mut self, _: &dyn Host, _size: [i32; 2], _mouse: [f32; 2], dy: f64, _modifiers: u32) {
+        // `mouseScrolled`: any turn changes the page, down for the next.
+        self.editor.change_page(dy < 0.0);
     }
 
-    #[test]
-    fn open_screen_handles_page_switch_and_add_line() {
-        let mut open = Open::from_content(Content::default());
-        open.add_line_and_focus();
-        assert_eq!(open.content.pages[0].len(), 1);
-        assert_eq!(open.focused_index(), Some(0));
-        open.fields[0].insert('A');
-        open.sync_fields_to_content();
-        assert_eq!(open.content.pages[0][0].text, "A");
+    fn char_typed(&mut self, host: &dyn Host, c: char) {
+        let measure = |s: &str| host.text_width(s);
+        self.editor.type_char(c, &measure);
+    }
+
+    fn key(&mut self, host: &dyn Host, key: &str, modifiers: u32) -> bool {
+        let measure = |s: &str| host.text_width(s);
+        let ctrl = modifiers & CONTROL != 0;
+        let _ = SHIFT;
+        match key {
+            // Page up and down turn the page (`keyPressed` 266 and 267).
+            "key.keyboard.page.up" | "key.keyboard.page_up" => {
+                self.editor.change_page(false);
+                return true;
+            }
+            "key.keyboard.page.down" | "key.keyboard.page_down" => {
+                self.editor.change_page(true);
+                return true;
+            }
+            _ => {}
+        }
+        if self.editor.editing.is_none() || key == "key.keyboard.escape" {
+            return false;
+        }
+        match key {
+            k if k.ends_with("enter") || k.ends_with("keypad.enter") => self.editor.enter(ctrl, &measure),
+            "key.keyboard.backspace" => self.editor.backspace(ctrl),
+            "key.keyboard.delete" => self.editor.delete(ctrl),
+            "key.keyboard.left" => self.editor.left(ctrl),
+            "key.keyboard.right" => self.editor.right(ctrl),
+            "key.keyboard.up" => self.editor.change_line(-1, &measure),
+            "key.keyboard.down" => self.editor.change_line(1, &measure),
+            "key.keyboard.home" => self.editor.home(&measure),
+            "key.keyboard.end" => self.editor.end(&measure),
+            _ => {}
+        }
+        true
+    }
+
+    fn tick(&mut self, host: &dyn Host) {
+        // A placed clipboard that went (or was far away) closes the screen; its edits are sent as they happen.
+        if let Target::Block(pos) = self.target {
+            if host.block(pos) != "create:clipboard" {
+                self.close = true;
+            } else if self.editor.dirty {
+                self.send();
+            }
+        }
+    }
+
+    fn closing(&mut self) {
+        if !self.closed {
+            self.closed = true;
+            self.send();
+        }
+    }
+
+    fn wants_close(&self) -> bool {
+        self.close
     }
 }

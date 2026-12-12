@@ -1601,6 +1601,10 @@ pub trait Host {
         gap("sprite");
         false
     }
+    /// `sprite` with every texel multiplied by `tint` (`0xAARRGGBB`): added after the old API was frozen, for a screen's fades.
+    fn sprite_tinted(&self, batch: &mut HudBatch, name: &str, src: [f32; 4], dst: [f32; 4], tint: u32) -> bool {
+        self.sprite(batch, name, src, dst)
+    }
     fn summon(&mut self, dimension: &str, kind: &str, pos: [f64; 3], nbt: Compound) -> Option<u32> {
         gap("summon");
         None

@@ -317,6 +317,23 @@ fn use_block(
         }
         return;
     }
+    // A Blaze Burner with a blaze takes fuel from the hand (`BlazeBurnerBlock.useItemOn` with a fake player: no overflow,
+    // the fuel's container comes back to the hand).
+    if block == super::burner::ID
+        && host.block_property(clicked, "blaze").as_deref().is_some_and(|heat| heat != "none")
+        && let Some(stack) = &held
+    {
+        let (taken, creative, container) = super::burner::feed_from_arm(host, clicked, stack, false);
+        if taken {
+            if !creative {
+                use_up(host, pos, items, false);
+                if let Some(left) = container {
+                    place_back(host, pos, items, ItemStack::new(left, 1));
+                }
+            }
+            return;
+        }
+    }
     if held.as_ref().is_some_and(|stack| &*stack.item == "minecraft:ender_pearl") {
         return;
     }

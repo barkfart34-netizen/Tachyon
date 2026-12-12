@@ -1,7 +1,10 @@
 # Port Create: catatan dari source Create
 
+> **Pembaruan 12 Desember 2026 (`leanwrldd/Create-Horizon` `origin/develop` `5dff5d42d7`, versi `0.1.6`):**
+> Port Create (`crates/mod-create` + `tachyon/content/_create_decl`) telah diperbarui penuh ke rilis **243/243 (100%)** deklarasi blok & item Create `6.0.10`: kereta & stasiun penuh (`trains`, `station_screen`, `schedule_screen`, navigasi kurva), minecart contraptions (`cart_assembler`, `controller_rail`, `minecart_anchor`, kontrapsi gerobak), tekstur GUI asli Create (`import_gui` 19 sheet di `create_horizon_stage.rs` + stempel `.tachyon-create-horizon-v3`), soundscape mesin & kereta (`ui_sounds`, `train_sounds`), Ponder (tersisa 5 skip + data stasiun/board & 11 varian kayu water wheel `wheel_woods`), efek Blaze Burner (`flame_sprites`), `AssemblyOperator` penempatan 2 blok di atas depot/basin/sabuk, oksidasi tembaga (`copper_weathering`), serta `ValueBox` Android touch sticky bar di atas sprite `value_settings.png`. Tes `machines::trains::tests::a_tree_survives_the_tag` yang sebelumnya gagal pre-existing juga sudah diperbaiki di upstream.
+
 Catatan untuk Tahap 2b dan seterusnya. Isinya membandingkan perilaku Create dengan mesin Tachyon,
-diambil dari kode Create sendiri. Rencana besarnya ada di [rencana-modpack.md](rencana-modpack.md).
+diambil dari kode Create sendiri. Rencana besarnya ada di [rencana-modpack.md](rencana-modpack.md) dan peta modpack penuh di [all-of-create-aeronautics-plan.md](all-of-create-aeronautics-plan.md).
 
 ## Sumber dan lisensi
 

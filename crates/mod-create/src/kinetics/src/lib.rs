@@ -19,6 +19,8 @@ pub mod generators;
 pub mod press;
 /// One file per machine's rules (`tools/gen_modules.py` writes its `mod.rs`).
 pub mod rules;
+pub mod state;
+pub mod stress;
 mod table;
 
 pub use table::{Networks, looking};
@@ -646,6 +648,28 @@ pub struct Solution {
     /// The network each block is in, as an index into `networks`.
     pub network_of: BTreeMap<Pos, usize>,
     pub networks: Vec<Network>,
+}
+
+impl Solution {
+    /// Which block breaks in a jammed network, as Create decides it: the one whose change made it
+    /// jam. Create checks each change as it happens and breaks the block the new rotation spreads
+    /// from (`RotationPropagator.propagateNewSource` destroys its current block; a generator turned
+    /// against its network destroys itself in `GeneratingKineticBlockEntity.applyNewSpeed`). For
+    /// each block in [`Solution::breaks`], the last of `changed` (blocks placed or changed since the
+    /// last solve, oldest first) that is in the same network breaks instead; a network none of
+    /// them is in keeps the solver's choice.
+    pub fn break_changed(&mut self, changed: &[Pos]) {
+        for jammed in &mut self.breaks {
+            let network = self.network_of.get(jammed).copied();
+            if let Some(pos) = changed
+                .iter()
+                .rev()
+                .find(|pos| network.is_some() && self.network_of.get(*pos).copied() == network)
+            {
+                *jammed = *pos;
+            }
+        }
+    }
 }
 
 fn add(a: Pos, b: Pos) -> Pos {

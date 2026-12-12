@@ -47,8 +47,7 @@ pub fn hooks() -> Box<dyn Hooks> {
     Box::new(Riders)
 }
 
-/// `SoundSource.BLOCKS` and `PLAYERS`.
-const BLOCKS: usize = 4;
+/// `SoundSource.PLAYERS`.
 const PLAYERS: usize = 7;
 /// `player.getCooldowns().addCooldown(SCHEDULE, 5)`.
 const COOLDOWN: i64 = 5;
@@ -71,10 +70,12 @@ fn start_cooldown(who: u128, now: i64) {
 
 fn cue(host: &mut dyn Host, at: [f64; 3], cue: Cue) {
     match cue {
-        Cue::Confirm => host.play_sound("create:confirm", at, BLOCKS, 1.0, 1.0),
-        Cue::Deny => host.play_sound("create:deny", at, BLOCKS, 1.0, 1.0),
+        Cue::Confirm => util::create_sound(host, "confirm", at, 1.0, 1.0),
+        Cue::Deny => util::create_sound(host, "deny", at, 1.0, 1.0),
         // `AllSoundEvents.playItemPickup`: `ITEM_PICKUP`, .2, 1 + random.
-        Cue::ItemPickup => host.play_sound("minecraft:entity.item.pickup", at, PLAYERS, 0.2, 1.0 + (util::random() % 1000) as f32 / 1000.0),
+        Cue::ItemPickup => {
+            host.play_sound("minecraft:entity.item.pickup", at, PLAYERS, 0.2, 1.0 + (util::random() % 1000) as f32 / 1000.0);
+        }
     };
 }
 

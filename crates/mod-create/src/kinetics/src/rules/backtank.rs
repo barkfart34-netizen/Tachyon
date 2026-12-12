@@ -3,8 +3,8 @@
 
 pub const COPPER: &str = "create:copper_backtank";
 pub const NETHERITE: &str = "create:netherite_backtank";
-/// `AllDataComponents.BACKTANK_AIR`.
-pub const COMPONENT: &str = "create:backtank_air";
+/// `AllDataComponents.BACKTANK_AIR`, registered as `banktank_air` (sic).
+pub const COMPONENT: &str = "create:banktank_air";
 /// `CEquipment.airInBacktank`: seconds of air in a full tank.
 pub const AIR_IN_BACKTANK: i32 = 900;
 /// `CEquipment.enchantedBacktankCapacity`: what a level of the Capacity enchantment adds.
@@ -16,6 +16,13 @@ pub const IMPACT: f32 = 4.0;
 
 pub fn is_backtank(id: &str) -> bool {
     id == COPPER || id == NETHERITE
+}
+
+/// The air a broken tank's drop carries (`BacktankBlock.getDrops`: the block entity's air). The loot hook may run
+/// after the game took the block entity out of the world, so the live entity is asked first and the air the tank
+/// last reported (kept by its tick) stands in. Zero air gives the component nothing to hold.
+pub fn drop_air(live: Option<i32>, remembered: Option<i32>) -> Option<i32> {
+    live.or(remembered).filter(|air| *air > 0)
 }
 
 /// `BacktankUtil.maxAir(int)`.
@@ -86,6 +93,15 @@ pub fn fill_tick(speed: f32, air: i32, timer: i32, max: i32) -> Fill {
     }
 }
 
+/// `BacktankRenderer.renderSafe`'s cogs: they turn about the east-west axis through `(0.5, 6.5/16, 11/16)` of the model, and the
+/// model is turned `turn` degrees about the block's vertical centre line. Horizon's `spin` takes its axis and pivot from the block's
+/// corner whatever the pose, so both are turned here: `(axis, pivot)`, in blocks.
+pub fn cog_spin(turn: f32) -> ([f32; 3], [f32; 3]) {
+    let axis = super::chain_conveyor::rotate_y([1.0, 0.0, 0.0], f64::from(turn));
+    let pivot = super::chain_conveyor::rotate_y([0.0, 6.5 / 16.0, 11.0 / 16.0 - 0.5], f64::from(turn));
+    (axis.map(|v| v as f32), [pivot[0] as f32 + 0.5, pivot[1] as f32, pivot[2] as f32 + 0.5])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,8 +167,35 @@ mod tests {
     }
 
     #[test]
+    fn a_broken_tank_keeps_its_air_even_when_its_block_entity_is_already_gone() {
+        assert_eq!(drop_air(Some(450), Some(300)), Some(450));
+        assert_eq!(drop_air(None, Some(300)), Some(300));
+        assert_eq!(drop_air(None, None), None);
+        assert_eq!(drop_air(Some(0), Some(300)), None);
+    }
+
+    #[test]
     fn the_two_tanks_are_tanks() {
         assert!(is_backtank(COPPER) && is_backtank(NETHERITE));
         assert!(!is_backtank("create:copper_diving_helmet"));
+    }
+
+    #[test]
+    fn the_cogs_turn_in_place_whichever_way_the_tank_faces() {
+        let close = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5);
+        // North (no turn): the model's own axis and pivot.
+        let (axis, pivot) = cog_spin(0.0);
+        assert!(close(axis, [1.0, 0.0, 0.0]));
+        assert!(close(pivot, [0.5, 6.5 / 16.0, 11.0 / 16.0]));
+        // South (half a turn): the pivot moves to the other side of the centre, the axis stays east-west.
+        let (axis, pivot) = cog_spin(180.0);
+        assert!(close(axis.map(f32::abs), [1.0, 0.0, 0.0]));
+        assert!(close(pivot, [0.5, 6.5 / 16.0, 5.0 / 16.0]));
+        // West and east (a quarter turn either way): the axis runs north-south through the pivot beside the centre.
+        let (axis, pivot) = cog_spin(90.0);
+        assert!(close(axis.map(f32::abs), [0.0, 0.0, 1.0]));
+        assert!(close(pivot, [11.0 / 16.0, 6.5 / 16.0, 0.5]));
+        let (_, pivot) = cog_spin(270.0);
+        assert!(close(pivot, [5.0 / 16.0, 6.5 / 16.0, 0.5]));
     }
 }

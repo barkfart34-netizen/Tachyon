@@ -154,6 +154,47 @@ enum Job {
     },
 }
 
+/// `SymmetryHandler.onBlockPlaced`: the block `text` the acting player placed at `pos` with `item` is copied across
+/// each hotbar wand's mirror, at the next level tick.
+fn queue_copies(host: &mut dyn Host, pos: [i32; 3], item: &str, text: &str) {
+    if BUSY.load(Ordering::Relaxed) {
+        return;
+    }
+    let Some(player) = host.acting_player() else {
+        return;
+    };
+    let now = util::game_time(&*host);
+    let mirrors = hotbar(now, player.uuid);
+    if mirrors.is_empty() {
+        return;
+    }
+    let dimension = host.dimension();
+    let mut jobs = lock(&JOBS);
+    for mirror in mirrors {
+        if !rules::in_range(&mirror, pos) {
+            continue;
+        }
+        jobs.push(Job::Place {
+            uuid: player.uuid,
+            dimension,
+            centre: mirror.position,
+            at: pos,
+            item: item.to_owned(),
+            creative: player.game_mode == util::CREATIVE,
+            selected: usize::from(player.selected_slot),
+            copies: rules::copies_of_state(&mirror, pos, text),
+        });
+    }
+}
+
+/// A block placed with an item that isn't Create's (vanilla planks): only `entity_place` hears it, before it is
+/// written, so its state comes with the event. Create's own items arrive through `place_block`.
+pub(crate) fn placed_other(host: &mut dyn Host, pos: [i32; 3], text: &str) {
+    // `BlockItem`: the block's own item pays for a survival copy.
+    let item = text.split('[').next().unwrap_or(text);
+    queue_copies(host, pos, item, text);
+}
+
 fn queue_edit(uuid: u128, slot: usize, stack: ItemStack) {
     let mut edits = lock(&EDITS);
     edits.retain(|(who, _, _)| *who != uuid);
@@ -347,37 +388,12 @@ impl Hooks for SymmetryWand {
 
     /// `SymmetryHandler.onBlockPlaced`: a block the player placed is copied across each hotbar wand's mirror.
     fn place_block(&self, host: &mut dyn Host, event: &mut PlaceBlockEvent<'_>) {
-        if BUSY.load(Ordering::Relaxed) {
-            return;
-        }
-        let Some(player) = host.acting_player() else {
-            return;
-        };
-        let now = util::game_time(&*host);
-        let mirrors = hotbar(now, player.uuid);
-        if mirrors.is_empty() {
-            return;
-        }
         let dimension = host.dimension();
         let Some(text) = host.level(dimension).and_then(|level| crate::compat::state_text(&*host, level, event.pos)) else {
             return;
         };
-        let mut jobs = lock(&JOBS);
-        for mirror in mirrors {
-            if !rules::in_range(&mirror, event.pos) {
-                continue;
-            }
-            jobs.push(Job::Place {
-                uuid: player.uuid,
-                dimension,
-                centre: mirror.position,
-                at: event.pos,
-                item: event.stack.item.to_string(),
-                creative: player.game_mode == util::CREATIVE,
-                selected: usize::from(player.selected_slot),
-                copies: rules::copies_of_state(&mirror, event.pos, &text),
-            });
-        }
+        let item = event.stack.item.to_string();
+        queue_copies(host, event.pos, &item, &text);
     }
 
     /// `SymmetryHandler.onBlockDestroyed`.

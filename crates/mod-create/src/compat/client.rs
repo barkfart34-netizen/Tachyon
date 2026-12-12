@@ -42,7 +42,11 @@ impl Adapter<'_> {
     }
 
     pub(crate) fn hud_sprite(&self, batch: &mut HudBatch, name: &str, src: [f32; 4], dst: [f32; 4]) -> bool {
-        batch.draw().is_some_and(|draw| draw.sprite(name, src, dst, None))
+        self.hud_sprite_tinted(batch, name, src, dst, None)
+    }
+
+    pub(crate) fn hud_sprite_tinted(&self, batch: &mut HudBatch, name: &str, src: [f32; 4], dst: [f32; 4], tint: Option<u32>) -> bool {
+        batch.draw().is_some_and(|draw| draw.sprite(name, src, dst, tint))
     }
 
     pub(crate) fn hud_item(&self, batch: &mut HudBatch, item: &str, at: [f32; 2], size: f32) -> bool {
@@ -71,6 +75,8 @@ impl Adapter<'_> {
         blocks: &[NativeSceneBlock<'_>],
         view: NativeSceneView,
     ) {
+        let entities = std::mem::take(&mut batch.scene_entities);
+        let clock = batch.scene_clock.take();
         let Some(draw) = batch.draw() else { return };
         let blocks = blocks
             .iter()
@@ -90,7 +96,21 @@ impl Adapter<'_> {
             })
             .collect();
         let view = mod_api::SceneView::new(view.center, view.yaw, view.pitch, view.scale);
-        let _ = draw.draw_scene(rect, &mod_api::Scene::new(blocks), view);
+        let mut scene = mod_api::Scene::new(blocks);
+        if let (Some(clock), false) = (clock, entities.is_empty()) {
+            // Entities need a clock; the blocks keep drawing as they did (no animate ticks of their own).
+            let entities = entities
+                .into_iter()
+                .map(|entity| {
+                    mod_api::SceneEntity::new(mod_api::GuiEntity::with_data(entity.kind, entity.data), entity.pos)
+                        .turned(entity.yaw, entity.yaw + entity.head_yaw, entity.head_pitch)
+                })
+                .collect();
+            scene = scene
+                .with_entities(entities)
+                .with_clock(mod_api::SceneClock::new(clock.id, clock.tick, clock.partial).animate_blocks(false));
+        }
+        let _ = draw.draw_scene(rect, &scene, view);
     }
 
     // --- modifiers and keys ----------------------------------------------------------------------------------
@@ -116,6 +136,8 @@ pub fn key_name(key: KeyCode) -> Option<String> {
         0x41..=0x5A | 0x30..=0x39 => Some(format!("key.keyboard.{}", (code as u8 as char).to_ascii_lowercase())),
         0x20 => Some("key.keyboard.space".to_owned()),
         0x100 => Some("key.keyboard.escape".to_owned()),
+        // The Toolbox key's default (`AllKeys.TOOLBELT`).
+        0x156 => Some("key.keyboard.left.alt".to_owned()),
         _ => None,
     }
 }

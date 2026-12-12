@@ -38,6 +38,15 @@ fn within(taken: i64, now: i64) -> bool {
     (0..=WINDOW).contains(&(now - taken))
 }
 
+/// Whether the held item's own `useOn` (`ItemPart::use_on`) runs the old `use_item_on` hook for a click.
+/// A sneaking player's held item skips the block's `useItemOn`, so it always does. For a click that isn't
+/// sneaking, a block of Create's own already heard it through its block part (running it again would
+/// repeat the handlers), but any other block (a vanilla sapling under the Tree Fertilizer, a vanilla
+/// block under a Filter) has no part and the item is the only way the hook hears the click.
+pub fn item_use_reaches_old_hook(sneaking: bool, clicked_block: &str) -> bool {
+    sneaking || !clicked_block.starts_with("create:")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,5 +105,13 @@ mod tests {
         let last = taken(100);
         assert!(is_repeat(last, 101, AT));
         assert!(!is_repeat(last, 102, AT));
+    }
+
+    #[test]
+    fn a_plain_click_on_a_vanilla_block_reaches_the_items_hook() {
+        // Tree Fertilizer on an oak sapling: the sapling has no part of ours.
+        assert!(item_use_reaches_old_hook(false, "minecraft:oak_sapling"));
+        assert!(!item_use_reaches_old_hook(false, "create:shaft"));
+        assert!(item_use_reaches_old_hook(true, "create:shaft"));
     }
 }

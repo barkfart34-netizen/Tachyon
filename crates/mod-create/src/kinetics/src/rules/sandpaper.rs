@@ -44,6 +44,21 @@ pub fn sounds_now(ticks_using: i32) -> bool {
     (ticks_using - 6) % 7 == 0
 }
 
+/// The inventory number (0 to 35 the main inventory, 40 the off hand) of the hand a paper in `paper_hand_main`'s hand
+/// takes its item from: `SandPaperItem.use` reads `otherHand`, the one the paper is NOT in. `selected` is the
+/// hotbar slot of the main hand.
+pub fn other_hand_slot(paper_in_main_hand: bool, selected: u8) -> u32 {
+    if paper_in_main_hand { OFF_HAND_SLOT } else { u32::from(selected) }
+}
+
+/// The inventory number of the off hand.
+pub const OFF_HAND_SLOT: u32 = 40;
+
+/// What one of `count` leaves in the other hand's slot once it is taken for polishing; `None` empties the slot.
+pub fn left_in_hand(count: u32) -> Option<u32> {
+    count.checked_sub(1).filter(|left| *left > 0)
+}
+
 /// `Entity.playSound(.., 0.9F + 0.2F * nextFloat, nextFloat * 0.2F + 0.9F)` of the use: the
 /// volume and the pitch for two rolls.
 pub fn sound_levels(volume_roll: f32, pitch_roll: f32) -> (f32, f32) {
@@ -101,6 +116,16 @@ mod tests {
                 Wear::Broken => assert_eq!(use_number, 8),
             }
         }
+    }
+
+    #[test]
+    fn the_item_comes_from_the_hand_the_paper_is_not_in() {
+        // Paper in the off hand: the item is in the main hand, at the selected hotbar slot.
+        assert_eq!(other_hand_slot(false, 3), 3);
+        // Paper in the main hand: the item is in the off hand.
+        assert_eq!(other_hand_slot(true, 3), OFF_HAND_SLOT);
+        assert_eq!(left_in_hand(3), Some(2));
+        assert_eq!(left_in_hand(1), None);
     }
 
     #[test]

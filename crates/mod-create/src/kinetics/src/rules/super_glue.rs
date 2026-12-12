@@ -390,6 +390,20 @@ mod tests {
         }
     }
 
+    /// Play-test 2026-12-08: a bogey, Railway Casing on it and Train Controls on top, glued bogey to controls.
+    #[test]
+    fn a_bogey_casing_and_controls_column_is_one_glue_group() {
+        let mut grid = Grid(HashMap::new());
+        grid.0.insert([0, 0, 0], State::parse("create:small_bogey[axis=x]"));
+        grid.0.insert([0, 1, 0], State::new("create:railway_casing"));
+        grid.0.insert([0, 2, 0], State::parse("create:controls[facing=east,open=false,virtual=false]"));
+        let set = GlueSet::default();
+        let group = search_group(&grid, &set, [0, 0, 0], [0, 2, 0], false).expect("a group");
+        assert_eq!(group.len(), 3, "{group:?}");
+        let click = click(Some([0, 0, 0]), [0, 2, 0], false, &|a, b| search_group(&grid, &set, a, b, false), true);
+        assert!(matches!(click, Click::Glue(_)), "{click:?}");
+    }
+
     #[test]
     fn a_box_spans_two_corners_either_way_round() {
         let b = GlueBox::span([3, 5, -2], [1, 7, -4]);

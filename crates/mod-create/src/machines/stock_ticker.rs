@@ -11,10 +11,13 @@
 //!   `/stock address <text>` sets where the boxes are addressed, `/stock send` broadcasts the order (`PackageOrderRequestPacket`) and
 //!   `/stock program` writes it onto the Redstone Requester or Table Cloth in your hand (`RedstoneRequesterBlock.programRequester`).
 //!
+//! The screens (`StockKeeperRequestScreen`, `StockKeeperCategoryScreen`) are `stock_screen.rs` and `stock_screen_client.rs`: a click on the
+//! ticker opens the category screen when a keeper is beside it, a click on the seated keeper or a Blaze Burner opens the shop, and
+//! `/stock screen` and `/stock categories` open either without a keeper. The commands stay.
+//!
 //! Known differences from Create:
-//! - Create's request screen (the item grid, categories, the recipe viewer, the lock button, the hat) is replaced by commands, and no
-//!   shopkeeper has to be seated beside the ticker (`isKeeperPresent`). The categories and the lock are not offered; a network
-//!   owner is kept from the Stock Link's placer (`mayInteract`) and unlocked networks are open to everyone.
+//! - The commands work without a seated shopkeeper (`isKeeperPresent`); the screens need one except from `/stock screen` and
+//!   `/stock categories`. A network owner is kept from the Stock Link's placer (`mayInteract`) and unlocked networks are open to everyone.
 //! - A shopkeeper doesn't have to be seated for `/stock` (`isKeeperPresent`), but a Table Cloth shop needs one (a mob on a Seat beside
 //!   the ticker, or a Blaze Burner), as in Create. Right-click the ticker holding a Shopping List to hand it over: the payment goes into
 //!   the ticker's 27 payment slots (`receivedPayments`, reachable by hoppers and the like) and the goods are ordered to the list's address
@@ -35,17 +38,18 @@ use create_kinetics::rules::stock_commands::{self as commands, Stock};
 use create_kinetics::rules::stock_ticker::{self as rules, OrderList, OrderRequest};
 use create_kinetics::rules::package::Big;
 use crate::compat::{
-    BlockEntityContainerEvent, ModContainer, NativeInventoryKind, NetFromClientEvent, BlockEntityEvent, BlockEntityTickEvent, BlockEntityTicksEvent, Compound, Flow, Hooks, Host, ItemStack, NativeCommand,
+    BlockEntityContainerEvent, ModContainer, NativeInventoryKind, BlockEntityEvent, BlockEntityTickEvent, BlockEntityTicksEvent, Compound, Flow, Hooks, Host, ItemStack, NativeCommand,
     PerformCommandEvent, PlaceBlockEvent, RegisterCommandsEvent, RightClickBlockEvent, StateForPlacementEvent, Tag, Text,
     UseItemOnEvent,
 };
 
 use super::logistics as network;
+use super::stock_screen;
 use super::package as items;
 use super::table_cloth;
 use crate::util;
 
-const PREVIOUS_ADDRESS: &str = "PreviousAddress";
+pub(super) const PREVIOUS_ADDRESS: &str = "PreviousAddress";
 
 struct Tickers;
 
@@ -116,7 +120,7 @@ fn deny(host: &mut dyn Host, uuid: u128, line: &str) {
 }
 
 /// `StockTickerInteractionHandler.interactWithShop` with the Shopping List in the player's hand.
-fn sell(host: &mut dyn Host, uuid: u128, pos: Pos, held: &ItemStack) {
+pub(super) fn sell(host: &mut dyn Host, uuid: u128, pos: Pos, held: &ItemStack) {
     let Some(list) = table_cloth::list_of(held) else {
         return;
     };
@@ -182,7 +186,7 @@ fn name_of(key: &ItemStack) -> String {
 // --- opening ------------------------------------------------------------------------------------------
 
 /// The frequency of the ticker at `pos`.
-fn ticker_freq(host: &mut dyn Host, pos: Pos) -> Option<Freq> {
+pub(super) fn ticker_freq(host: &mut dyn Host, pos: Pos) -> Option<Freq> {
     host.mod_block_entity(pos).and_then(|entity| network::freq_of(&entity.nbt))
 }
 
@@ -210,7 +214,7 @@ fn open(host: &mut dyn Host, uuid: u128, pos: Pos) {
     }
     drop(open);
     let links = network::linked_count(host, freq);
-    send_open_snapshot(host, uuid, pos, freq, links);
+    tell(host, uuid, format!("Stock Ticker: {links} Stock Link(s) on this network. /stock list, add, remove, address, send, program"));
     if links == 0 {
         let present = network::present_count(&*host, freq);
         tell(
@@ -224,39 +228,16 @@ fn open(host: &mut dyn Host, uuid: u128, pos: Pos) {
     }
 }
 
-fn send_open_snapshot(host: &mut dyn Host, uuid: u128, pos: Pos, freq: Freq, links: u32) {
-    use super::logistics_screens::{encode_stock_open, StockItemWire, StockOpenPayload, ST_OPEN_CHANNEL};
-    let summary = network::summary(host, freq, false);
-    let stock: Vec<StockItemWire> = summary
-        .stacks_by_count()
-        .into_iter()
-        .map(|(k, c)| StockItemWire {
-            item_id: k.item.to_string(),
-            name: name_of(&k),
-            count: c,
-        })
-        .collect();
-    let payments: u32 = host
-        .mod_block_entity(pos)
-        .map_or(0, |e| e.items.iter().flatten().map(|s| s.count).sum());
-    let (address, order) = sessions()
-        .get(&uuid)
-        .map(|s| {
-            let ord = s
-                .order
-                .items
-                .iter()
-                .map(|(k, c)| StockItemWire {
-                    item_id: k.item.to_string(),
-                    name: name_of(k),
-                    count: (*c).max(0) as u32,
-                })
-                .collect();
-            (s.address.clone(), ord)
-        })
-        .unwrap_or_default();
-    let payload = StockOpenPayload { pos, links: links as usize, address, payments, stock, order };
-    let _ = host.net_send_to_player(uuid, ST_OPEN_CHANNEL, encode_stock_open(&payload).as_bytes());
+/// A click on the ticker block (`StockTickerBlock.useItemOn`): with a keeper beside it the category screen opens, as in Create;
+/// without one the chat shows the ticker, and says where the screens open from.
+fn open_block(host: &mut dyn Host, uuid: u128, pos: Pos) {
+    if keeper_present(&*host, pos) && stock_screen::open_categories(host, uuid, pos, true) {
+        return;
+    }
+    open(host, uuid, pos);
+    if !keeper_present(&*host, pos) {
+        tell(host, uuid, "Seat a mob or a Blaze Burner beside it and click that to shop; /stock screen opens the same window from here");
+    }
 }
 
 fn show_order(host: &mut dyn Host, uuid: u128, session: &Session) {
@@ -292,6 +273,20 @@ fn nearby_ticker(host: &mut dyn Host, player: [f64; 3]) -> Option<Pos> {
 
 /// `/stock ...`: what the player asked of the ticker they have open.
 fn run(host: &mut dyn Host, uuid: u128, event_position: [f64; 3], line: &str) {
+    // The windows (`StockKeeperRequestScreen`, `StockKeeperCategoryScreen`) open without a keeper from here.
+    if matches!(line.trim(), "screen" | "categories") {
+        let categories = line.trim() == "categories";
+        let Some(pos) = sessions().get(&uuid).map(|s| s.ticker).filter(|pos| host.block(*pos) == network::STOCK_TICKER).or_else(|| nearby_ticker(host, event_position)) else {
+            tell(host, uuid, format!("No Stock Ticker within {} blocks: stand beside one or right-click it first", commands::AUTO_OPEN_RANGE));
+            return;
+        };
+        if categories {
+            stock_screen::open_categories(host, uuid, pos, false);
+        } else {
+            stock_screen::open_request(host, uuid, pos, false);
+        }
+        return;
+    }
     let command = match commands::parse_stock(line) {
         Ok(command) => command,
         Err(message) => {
@@ -421,8 +416,9 @@ fn run(host: &mut dyn Host, uuid: u128, event_position: [f64; 3], line: &str) {
     }
 }
 
-/// `StockTickerBlockEntity.broadcastPackageRequest` with `RequestType.PLAYER`.
-fn send(host: &mut dyn Host, uuid: u128, ticker: Pos, freq: Freq, order: &Context<ItemStack>, address: &str) {
+/// `StockTickerBlockEntity.broadcastPackageRequest` with `RequestType.PLAYER`, without a word to the player (the screen and the
+/// command each say it their way). Whether it went.
+pub(super) fn send_order(host: &mut dyn Host, ticker: Pos, freq: Freq, order: &Context<ItemStack>, address: &str) -> bool {
     let accepted = network::broadcast(host, freq, RequestType::Player, order, address);
     // `previouslyUsedAddress` is kept whether or not it went.
     host.change_mod_block_entity(ticker, &mut |entity| {
@@ -430,6 +426,13 @@ fn send(host: &mut dyn Host, uuid: u128, ticker: Pos, freq: Freq, order: &Contex
     });
     if accepted {
         util::create_sound_at(host, "stock_ticker_request", ticker, 1.0, 1.0);
+    }
+    accepted
+}
+
+/// `/stock send`.
+fn send(host: &mut dyn Host, uuid: u128, ticker: Pos, freq: Freq, order: &Context<ItemStack>, address: &str) {
+    if send_order(host, ticker, freq, order, address) {
         if let Some(session) = sessions().get_mut(&uuid) {
             session.order.items.clear();
         }
@@ -440,15 +443,23 @@ fn send(host: &mut dyn Host, uuid: u128, ticker: Pos, freq: Freq, order: &Contex
     }
 }
 
-/// `PackageOrderRequestPacket` with `encodeRequester`: the order is kept for the next requester.
-fn program(host: &mut dyn Host, uuid: u128, ticker: Pos, freq: Freq, order: Context<ItemStack>, address: String) {
+/// `PackageOrderRequestPacket` with `encodeRequester`: the order is kept for the next requester. Whether the item in the hand took it.
+pub(super) fn program_order(host: &mut dyn Host, uuid: u128, ticker: Pos, freq: Freq, order: Context<ItemStack>, address: String) -> bool {
     let data = AutoRequestData::programmed(order, address, ticker, host.dimension());
     // `RedstoneRequesterBlock.programRequester`: only a Redstone Requester or Table Cloth in the main hand takes it.
     if !network::program(&*host, uuid, data, freq) {
+        return false;
+    }
+    util::create_sound_at(host, "stock_ticker_request", ticker, 1.0, 1.0);
+    true
+}
+
+/// `/stock program`.
+fn program(host: &mut dyn Host, uuid: u128, ticker: Pos, freq: Freq, order: Context<ItemStack>, address: String) {
+    if !program_order(host, uuid, ticker, freq, order, address) {
         tell(host, uuid, "Hold a Redstone Requester or a Table Cloth to program it");
         return;
     }
-    util::create_sound_at(host, "stock_ticker_request", ticker, 1.0, 1.0);
     tell(host, uuid, "Order programmed into the item in your hand (a Redstone Requester also joins this network)");
 }
 
@@ -546,84 +557,8 @@ impl Hooks for Tickers {
         if collect_payments(host, player.uuid, pos) {
             return Flow::Cancel;
         }
-        open(host, player.uuid, pos);
+        open_block(host, player.uuid, pos);
         Flow::Cancel
-    }
-
-    fn net_from_client(&self, host: &mut dyn Host, event: &mut NetFromClientEvent<'_>) {
-        use super::logistics_screens::{decode_stock_act, StockAction};
-        if event.channel != super::logistics_screens::ST_ACT_CHANNEL {
-            return;
-        }
-        let Ok(text) = std::str::from_utf8(event.data) else { return };
-        let Some(pkt) = decode_stock_act(text) else { return };
-        let Some(player) = host.server_players().into_iter().find(|p| p.uuid == event.player) else { return };
-        let d2: f64 = (0..3).map(|i| (player.position[i] - (f64::from(pkt.pos[i]) + 0.5)).powi(2)).sum();
-        if d2 > 100.0 || host.block(pkt.pos) != network::STOCK_TICKER {
-            return;
-        }
-        let Some(freq) = ticker_freq(host, pkt.pos) else { return };
-        if !network::may_interact(host, freq, player.uuid) {
-            return;
-        }
-        if sessions().get(&player.uuid).is_none_or(|s| s.ticker != pkt.pos) {
-            sessions().insert(player.uuid, Session { ticker: pkt.pos, order: OrderList::default(), address: String::new() });
-        }
-        match pkt.action {
-            StockAction::Add { item, count } => {
-                let key = key_of(&item);
-                let held = network::summary(host, freq, false).count_of(&key);
-                if held > 0 {
-                    if let Some(s) = sessions().get_mut(&player.uuid) {
-                        s.order.click(&key, held, false, false, count.min(held) as i32);
-                    }
-                }
-            }
-            StockAction::Remove { item } => {
-                let key = key_of(&item);
-                let held = network::summary(host, freq, false).count_of(&key);
-                if let Some(s) = sessions().get_mut(&player.uuid) {
-                    s.order.click(&key, held, false, true, 1);
-                }
-            }
-            StockAction::Clear => {
-                if let Some(s) = sessions().get_mut(&player.uuid) {
-                    s.order.items.clear();
-                }
-            }
-            StockAction::Send { address } => {
-                let stock = network::summary(host, freq, true);
-                let order = {
-                    let mut open = sessions();
-                    let Some(s) = open.get_mut(&player.uuid) else { return };
-                    s.address = address.clone();
-                    s.order.revalidate(Some(&stock));
-                    s.order.to_order()
-                };
-                if !order.is_empty() {
-                    send(host, player.uuid, pkt.pos, freq, &order, &address);
-                }
-            }
-            StockAction::Program { address } => {
-                let stock = network::summary(host, freq, true);
-                let order = {
-                    let mut open = sessions();
-                    let Some(s) = open.get_mut(&player.uuid) else { return };
-                    s.address = address.clone();
-                    s.order.revalidate(Some(&stock));
-                    s.order.to_order()
-                };
-                if !order.is_empty() {
-                    program(host, player.uuid, pkt.pos, freq, order, address);
-                }
-            }
-            StockAction::Collect => {
-                collect_payments(host, player.uuid, pkt.pos);
-            }
-            StockAction::Refresh => {}
-        }
-        let links = network::linked_count(host, freq);
-        send_open_snapshot(host, player.uuid, pkt.pos, freq, links);
     }
 
     /// `StockTickerBlock.useItemOn`: the linked items and the Wrench are the item's; anything else opens it.
@@ -655,7 +590,7 @@ impl Hooks for Tickers {
         if collect_payments(host, player.uuid, pos) {
             return Flow::Cancel;
         }
-        open(host, player.uuid, pos);
+        open_block(host, player.uuid, pos);
         Flow::Cancel
     }
 

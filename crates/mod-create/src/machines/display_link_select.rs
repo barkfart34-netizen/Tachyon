@@ -116,16 +116,24 @@ impl Hooks for Select {
         if &*event.stack.item != ID || host.block(event.pos) != ID {
             return;
         }
-        let Some(player) = host.acting_player() else {
-            return;
+        // `acting_player` is the clicking player in the placing turn; if the host does not name one there, a single
+        // selection (a one-player world) is the placer's.
+        let acting = host.acting_player().map(|player| player.uuid);
+        let taken = {
+            let mut all = selections();
+            match acting {
+                Some(uuid) => all.remove(&uuid).map(|(_, selected)| (uuid, selected)),
+                None if all.len() == 1 => all.pop_first().map(|(uuid, (_, selected))| (uuid, selected)),
+                None => None,
+            }
         };
-        let Some((_, selected)) = selections().remove(&player.uuid) else {
+        let Some((uuid, selected)) = taken else {
             return;
         };
         let pos = event.pos;
         let offset = [selected[0] - pos[0], selected[1] - pos[1], selected[2] - pos[2]];
         display_link::aim(host, pos, offset);
-        say(host, player.uuid, "Successfully bound to targeted position", GREEN);
+        say(host, uuid, "Successfully bound to targeted position", GREEN);
     }
 
     /// The selection ends when the link leaves the hand; until then the block is marked.

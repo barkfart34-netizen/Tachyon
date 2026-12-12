@@ -3,7 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::compat::{
-    BlockStateId, Host, HudBatch, ItemStack, ModBlockEntity, NativeSceneBlock, NativeSceneView, Tag,
+    BlockStateId, Host, HudBatch, ItemStack, ModBlockEntity, NativeSceneBlock, NativeSceneClock, NativeSceneEntity,
+    NativeSceneView, Tag,
     serde_json::{self, Value},
 };
 
@@ -15,7 +16,12 @@ use create_kinetics::rules::ponder_fluid::{self as tank_fluid, Kind as VesselKin
 use create_kinetics::rules::arm::Phase as ArmPhase;
 use create_kinetics::rules::arm_points::{Mode as ArmMode, Point as ArmPoint, PointType as ArmPointType};
 use create_kinetics::rules::ponder_anim::{self as anim, Instruction};
+use create_kinetics::rules::ponder_entities::{self as entities, Element, Kind as ElementKind, Pose, Sample, Thrown, V3};
 use create_kinetics::rules::ponder_arm::{Arm, Instruction as ArmInstruction};
+use create_kinetics::rules::redstone_requester::AutoRequestData;
+use create_kinetics::rules::ponder_grind;
+use create_kinetics::rules::ponder_stabilize;
+use create_kinetics::rules::ponder_station::{self as station_flag, Change as StationChange};
 use create_kinetics::rules::ponder_particles::{
     Kind as ParticleKind, Particle, Rng, Spawn, destroy_burst, emission_runs, glue_burst, jittered, jittered_across, particle,
     within_block,
@@ -235,6 +241,8 @@ struct SceneFile {
     tanks: Vec<SavedTank>,
     /// The scene's Display Boards: the controller block and the board's size.
     boards: Vec<(Pos, i32, i32)>,
+    /// The scene's Train Stations: the block, where its target track is from it and whether it points forward.
+    stations: Vec<(Pos, Pos, bool)>,
     duration: u32,
     scale: f32,
     offset: f32,
@@ -253,6 +261,7 @@ impl FromJson for SceneFile {
             arms: field_or(value, "arms"),
             tanks: field_or(value, "tanks"),
             boards: field_or(value, "boards"),
+            stations: field_or(value, "stations"),
             duration: field(value, "duration")?,
             scale: field(value, "scale")?,
             offset: field(value, "offset")?,
@@ -338,6 +347,34 @@ enum Event {
     Crafter(Vec<CrafterAction<ItemStack>>),
     /// `flashDisplayLink`: the bulb of the links here glows from now (`LinkWithBulbBlockEntity.pulse`).
     Pulse(Vec<Pos>),
+    /// `createBirb`: the link, where and the pose (`rules::ponder_entities`).
+    Birb(u32, V3, Pose),
+    /// `changeBirbPose`.
+    BirbPose(u32, Pose),
+    /// `conductorBirb`: the parrot wears the Train Hat.
+    BirbConductor(u32, bool),
+    /// `createCart`: the link, where, the angle and the cart's kind (`minecart`, `chest`, `furnace`).
+    Cart(u32, V3, f32, String),
+    /// `createEntity` of a mob: the link, its type, where, its yaw and its saved data.
+    Mob(u32, String, V3, f32, Vec<(String, Tag)>),
+    /// A change to a mob's saved data (`setSheared`).
+    MobData(u32, String, Tag),
+    /// `moveParrot` and `moveCart`: by this much over this many ticks.
+    EntityMove(u32, V3, f32),
+    /// `rotateParrot` and `rotateCart`: by this many degrees about each axis over this many ticks.
+    EntityTurn(u32, V3, f32),
+    /// `hideElement` (with the way it leaves) or a discarded mob (none).
+    EntityHide(u32, Option<V3>),
+    /// `movePointOfInterest`.
+    Poi(V3),
+    /// `modifyEntity(item, e -> e.setDeltaMovement(..))`.
+    ItemMotion(u32, V3),
+    /// `modifyEntities(ItemEntity.class, e -> e.setItem(..))`.
+    ItemSet(String),
+    /// `configureStabilization`: the section turns back about this point.
+    Stabilize(u32, [f32; 3]),
+    /// A Millstone grinds what a scene put in it: where, for how many ticks, and the item.
+    Grind(Vec<Pos>, f32, String),
     Marker,
 }
 
@@ -373,6 +410,8 @@ pub struct Scene {
     boards: BTreeMap<Pos, (i32, i32)>,
     /// The Item Drains, Spouts and Basins a scene can fill (`rules::ponder_fluid::Vessel`).
     vessels: BTreeMap<Pos, VesselKind>,
+    /// The Train Stations: their flags need the track they target, which a scene has of its own.
+    stations: BTreeMap<Pos, Station>,
     duration: f32,
     center: [f32; 3],
     dimension: f32,
@@ -397,6 +436,14 @@ impl FromJson for CaptionStyle {
             color: field_or(value, "color"),
         })
     }
+}
+
+/// A Train Station of a scene (`StationBlockEntity`): the track block it targets, the way along it, and when what its flag wants
+/// changed (`rules::ponder_station`).
+struct Station {
+    track: Pos,
+    positive: bool,
+    log: Vec<(i64, bool)>,
 }
 
 struct ResolvedBlock {
@@ -455,6 +502,8 @@ struct Section {
     offset: Motion,
     rotation: Motion,
     pivot: Option<[f32; 3]>,
+    /// `stabilizeRotation`: the point the section turns back about (its blocks keep their orientation).
+    stabilize: Option<[f32; 3]>,
     fades: BTreeMap<Pos, SectionFade>,
 }
 
@@ -527,6 +576,24 @@ pub struct Frame<'a> {
     particles: Vec<([f32; 3], u32, f32)>,
     lines: Vec<([f32; 3], [f32; 3], u32)>,
     blocks: Vec<VisibleBlock>,
+    /// The parrots, carts and mobs in the scene at this tick.
+    creatures: Vec<Creature<'a>>,
+}
+
+/// An entity element as it stands in one frame.
+struct Creature<'a> {
+    kind: ElementKind,
+    /// A parrot's `minecraft:parrot`, a mob's type or a cart's kind.
+    label: &'a str,
+    data: Vec<(String, Tag)>,
+    sample: Sample,
+}
+
+/// An element and what the storyboard said it is.
+struct Placed<'a> {
+    element: Element,
+    label: &'a str,
+    data: Vec<(String, Tag)>,
 }
 
 struct VisibleBlock {
@@ -745,6 +812,36 @@ impl Scene {
             }
             belt_actions.sort_by_key(|(at, _)| *at);
         }
+        let stations: BTreeMap<Pos, Station> = file
+            .stations
+            .iter()
+            .map(|&(pos, offset, positive)| {
+                let assembling = |state: usize| {
+                    file.palette.get(state).is_some_and(|(_, props)| props.get("assembling").is_some_and(|value| value == "true"))
+                };
+                let initial = file.blocks.iter().any(|&(at, state)| at == pos && assembling(state));
+                let mut changes = Vec::new();
+                for (at, event) in &events {
+                    match event {
+                        Event::Block(positions, state) if positions.contains(&pos) => {
+                            changes.push((*at as i64, StationChange::Assembling(assembling(*state))));
+                        }
+                        Event::Nbt(positions, entries) if positions.contains(&pos) => {
+                            for (key, tag) in entries {
+                                if key == "ForceFlag"
+                                    && let Tag::Byte(present) = tag
+                                {
+                                    changes.push((*at as i64, StationChange::Forced(*present != 0)));
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let track = std::array::from_fn(|axis| pos[axis] + offset[axis]);
+                (pos, Station { track, positive, log: station_flag::wanted_log(initial, &changes) })
+            })
+            .collect();
         let tanks = {
             let creative = |pos: Pos| {
                 file.blocks
@@ -766,6 +863,7 @@ impl Scene {
                 .filter_map(|&(pos, state)| Some((pos, VesselKind::of(&file.palette.get(state)?.0)?)))
                 .collect(),
             tanks,
+            stations,
             belts,
             belt_actions,
             belt_stacks,
@@ -815,6 +913,14 @@ impl Scene {
         self.duration
     }
 
+    /// What the block at `pos` turned at, in rpm, at `tick` (`setKineticSpeed` and its relatives).
+    fn speed_at(&self, pos: Pos, tick: f32) -> f32 {
+        self.speed_log
+            .get(&pos)
+            .and_then(|log| log.iter().rev().find(|&&(from, _)| from <= tick))
+            .map_or(0.0, |&(_, rpm)| rpm)
+    }
+
     pub fn markers(&self) -> &[f32] {
         &self.markers
     }
@@ -833,6 +939,9 @@ impl Scene {
         let mut cracks = BTreeMap::<Pos, i32>::new();
         let mut tanks = self.tanks.clone();
         let mut vessels = BTreeMap::<Pos, Vessel>::new();
+        let mut thrown = Vec::<Thrown<'_>>::new();
+        let mut placed = BTreeMap::<u32, Placed<'_>>::new();
+        let mut poi = Vec::<(f32, V3)>::new();
         let mut has_reveals = false;
         let mut frame = Frame::default();
         for (index, (at, event)) in self.events.iter().enumerate() {
@@ -887,6 +996,30 @@ impl Scene {
                     .rotation
                     .add(*movement, *at, *duration),
                 Event::Pivot(id, pivot) => sections.entry(*id).or_default().pivot = Some(*pivot),
+                Event::Stabilize(id, anchor) => sections.entry(*id).or_default().stabilize = Some(*anchor),
+                Event::Grind(positions, duration, _) => {
+                    // `MillstoneBlockEntity.spawnParticles`, one a tick while the block turns, each living as the game's item particle.
+                    let ticks = duration.min((tick - at).floor() + 1.0).max(0.0) as u32;
+                    for step in 0..ticks {
+                        let born = at + step as f32;
+                        let age = tick - born;
+                        if age >= EMITTED_LIFE {
+                            continue;
+                        }
+                        for &pos in positions {
+                            let speed = self.speed_at(pos, born);
+                            if speed == 0.0 {
+                                continue;
+                            }
+                            let mut rng = Rng::seeded(&[*at as u64, u64::from(step), pos[0] as u64, pos[1] as u64, pos[2] as u64, index as u64]);
+                            let (offset, motion) = ponder_grind::spawn(&mut rng, speed > 0.0);
+                            let centre = pos.map(|axis| f64::from(axis) + 0.5);
+                            let spawn = Spawn { pos: std::array::from_fn(|axis| centre[axis] + offset[axis]), motion };
+                            let particle = particle(ParticleKind::Item, spawn, &mut rng);
+                            frame.add_particle(&particle, age);
+                        }
+                    }
+                }
                 Event::Speed(positions, factor, base) => {
                     for &pos in positions {
                         let rotation = rotations.entry(pos).or_default();
@@ -908,15 +1041,74 @@ impl Scene {
                         frame.point = Some(*point);
                     }
                 }
-                Event::Item(item, point, velocity, duration, _) => {
-                    let live = tick - at;
-                    if live <= *duration {
-                        frame.items.push((
-                            item,
-                            std::array::from_fn(|i| velocity[i].mul_add(live, point[i])),
-                        ));
+                Event::Item(item, point, velocity, duration, link) => thrown.push(Thrown {
+                    link: *link,
+                    id: item.as_str(),
+                    start: *at,
+                    origin: *point,
+                    velocity: *velocity,
+                    end: *duration,
+                }),
+                Event::ItemMotion(link, velocity) => {
+                    for item in thrown.iter_mut().filter(|item| item.link == *link && item.alive(*at)) {
+                        item.push(*at, *velocity);
                     }
                 }
+                Event::ItemSet(id) => {
+                    for item in thrown.iter_mut().filter(|item| item.alive(*at)) {
+                        item.id = id.as_str();
+                    }
+                }
+                Event::Birb(link, pos, pose) => {
+                    placed.insert(
+                        *link,
+                        Placed { element: Element::parrot(*pos, *at, *pose), label: "minecraft:parrot", data: Vec::new() },
+                    );
+                }
+                Event::BirbPose(link, pose) => {
+                    if let Some(parrot) = placed.get_mut(link) {
+                        parrot.element.poses.push((*at, *pose));
+                    }
+                }
+                Event::BirbConductor(link, on) => {
+                    if let Some(parrot) = placed.get_mut(link) {
+                        parrot.element.conductor.push((*at, *on));
+                    }
+                }
+                Event::Cart(link, pos, angle, kind) => {
+                    placed.insert(*link, Placed { element: Element::cart(*pos, *at, *angle), label: kind.as_str(), data: Vec::new() });
+                }
+                Event::Mob(link, kind, pos, yaw, data) => {
+                    placed.insert(
+                        *link,
+                        Placed { element: Element::mob(*pos, *at, *yaw), label: kind.as_str(), data: data.clone() },
+                    );
+                }
+                Event::MobData(link, key, tag) => {
+                    if let Some(mob) = placed.get_mut(link) {
+                        set_nbt(&mut mob.data, key, tag, *at as i64);
+                    }
+                }
+                Event::EntityMove(link, by, ticks) => {
+                    if let Some(entity) = placed.get_mut(link) {
+                        entity.element.offset.add(*by, *at, *ticks);
+                    }
+                }
+                Event::EntityTurn(link, by, ticks) => {
+                    if let Some(entity) = placed.get_mut(link) {
+                        entity.element.turn.add(*by, *at, *ticks);
+                    }
+                }
+                Event::EntityHide(link, direction) => {
+                    if let Some(entity) = placed.get_mut(link) {
+                        if direction.is_none() && entity.element.kind == ElementKind::Mob {
+                            entity.element.discard(*at);
+                        } else {
+                            entity.element.hide(*at, *direction);
+                        }
+                    }
+                }
+                Event::Poi(point) => poi.push((*at, *point)),
                 Event::Line(from, to, color, duration) => {
                     if tick <= at + duration {
                         frame.lines.push((*from, *to, *color));
@@ -1070,6 +1262,14 @@ impl Scene {
                 Event::Marker => {}
             }
         }
+        for item in thrown.iter().filter(|item| item.alive(tick)) {
+            frame.items.push((item.id, item.at(tick)));
+        }
+        for placed in placed.into_values() {
+            if let Some(sample) = placed.element.sample(tick, &poi) {
+                frame.creatures.push(Creature { kind: placed.element.kind, label: placed.label, data: placed.data, sample });
+            }
+        }
         // Each crafter shows what the replay of its chain left in it at this tick.
         if let Some(timeline) = &self.crafters {
             for &pos in timeline.states.keys() {
@@ -1129,11 +1329,10 @@ impl Scene {
                 let Some(&state) = edited.get(&pos).or_else(|| self.blocks.get(&pos)) else {
                     continue;
                 };
-                let pose = moving.then(|| {
-                    (
-                        translation(pos, offset, angles.map(f32::to_radians), pivot),
-                        angles,
-                    )
+                let pose = moving.then(|| match section.stabilize {
+                    // Turned back about the anchor: the block keeps its orientation and goes where the anchor does.
+                    Some(anchor) => (ponder_stabilize::stabilized_shift(anchor, offset, angles.map(f32::to_radians), pivot), [0.0; 3]),
+                    None => (translation(pos, offset, angles.map(f32::to_radians), pivot), angles),
                 });
                 let rotation = rotations.get(&pos).copied().unwrap_or_default();
                 frame.blocks.push(VisibleBlock {
@@ -1173,6 +1372,30 @@ impl Scene {
             }
         }
         frame
+    }
+
+    /// What a Train Station's renderer reads in a scene (`super::render::STATION`): the track it targets as the structure file
+    /// saved it (`TargetTrack`, `TargetDirection`), that track block's shape, whether the block assembles, and its flag.
+    fn write_station(&self, nbt: &mut crate::Compound, pos: Pos, station: &Station, block: &ResolvedBlock, tick: f32) {
+        let relative: Vec<i32> = (0..3).map(|axis| station.track[axis] - pos[axis]).collect();
+        nbt.insert("TargetTrack".into(), Tag::IntArray(relative));
+        nbt.insert("TargetDirection".into(), Tag::Byte(i8::from(station.positive)));
+        let property = |block: &ResolvedBlock, name: &str| block.properties.iter().find(|(key, _)| key == name).map(|(_, value)| value.clone());
+        let shape = self
+            .blocks
+            .get(&station.track)
+            .and_then(|&state| self.palette.get(state))
+            .and_then(|track| property(track, "shape"))
+            .unwrap_or_default();
+        let assembling = property(block, "assembling").is_some_and(|value| value == "true");
+        let flag = station_flag::flag_at(&station.log, f64::from(tick));
+        let mut data = crate::Compound::new();
+        data.insert("Shape".into(), Tag::String(shape.as_str().into()));
+        data.insert("Assembling".into(), Tag::Byte(i8::from(assembling)));
+        crate::set_float(&mut data, "FlagFrom", flag.from);
+        crate::set_float(&mut data, "FlagTarget", flag.target);
+        crate::set_float(&mut data, "FlagSince", flag.since as f32);
+        nbt.insert(super::render::STATION.into(), Tag::Compound(data));
     }
 
     pub fn draw(
@@ -1225,6 +1448,9 @@ impl Scene {
                     for (key, tag) in &visible.nbt {
                         entity.nbt.insert(key.as_str().into(), tag.clone());
                     }
+                    if let Some(station) = self.stations.get(&visible.pos) {
+                        self.write_station(&mut entity.nbt, visible.pos, station, block, tick);
+                    }
                     if let Some(&(x, y)) = self.boards.get(&visible.pos) {
                         crate::machines::flap_display::write_board(&mut entity.nbt, &display_board(host, x, y, &visible.board));
                     }
@@ -1270,6 +1496,13 @@ impl Scene {
             })
             .collect();
         if let Some(proxy) = self.proxy {
+            for creature in frame.creatures.iter().filter(|creature| creature.kind == ElementKind::Cart) {
+                let pos = creature.sample.pos.map(|axis| axis.floor() as i32);
+                let offset = std::array::from_fn(|axis| creature.sample.pos[axis] - pos[axis] as f32);
+                let mut entity = ModBlockEntity::default();
+                super::render::store_cart(&mut entity, offset, creature.sample.yaw, creature.label);
+                blocks.push((pos, proxy, Some(entity)));
+            }
             for &(id, point) in &frame.items {
                 let mut entity = ModBlockEntity::default();
                 let pos = point.map(|axis| axis.floor() as i32);
@@ -1287,6 +1520,13 @@ impl Scene {
             })
             .collect();
         let view = self.view(rect, showing, frame);
+        batch.scene_entities = frame
+            .creatures
+            .iter()
+            .filter(|creature| creature.kind != ElementKind::Cart)
+            .map(|creature| scene_entity(creature, view.yaw))
+            .collect();
+        batch.scene_clock = Some(NativeSceneClock { id: 1, tick: tick.max(0.0).floor() as u64, partial: tick.max(0.0).fract() });
         host.draw_scene(batch, rect, &blocks, view);
         for &(from, to, color) in &frame.lines {
             overlay_line(
@@ -1424,6 +1664,40 @@ impl Scene {
     }
 }
 
+/// A parrot or mob as the scene draws it: the living entity of its type with the data that sets its pose (a parrot on its
+/// feet or in the air, the conductor's marker scale, a sheep's dye), at its feet and turned.
+fn scene_entity(creature: &Creature<'_>, view_yaw: f32) -> NativeSceneEntity {
+    let sample = creature.sample;
+    let mut data = crate::Compound::new();
+    for (key, tag) in &creature.data {
+        data.insert(key.as_str().into(), tag.clone());
+    }
+    let mut yaw = sample.yaw;
+    if creature.kind == ElementKind::Parrot {
+        if !sample.flying {
+            data.insert("OnGround".into(), Tag::Byte(1));
+        }
+        if sample.conductor {
+            let mut scale = crate::Compound::new();
+            scale.insert("id".into(), Tag::String("minecraft:scale".into()));
+            scale.insert("base".into(), Tag::Double(entities::CONDUCTOR_SCALE.to_bits()));
+            data.insert("attributes".into(), Tag::List(vec![Tag::Compound(scale)]));
+        }
+        if sample.faces_viewer {
+            // The parrot looks out of the picture: the view's turn, undone.
+            yaw += view_yaw - entities::START_YAW;
+        }
+    }
+    NativeSceneEntity {
+        kind: creature.label.to_owned(),
+        data,
+        pos: sample.pos.map(f64::from),
+        yaw,
+        head_yaw: sample.head_yaw,
+        head_pitch: sample.head_pitch,
+    }
+}
+
 fn press_ticks(rpm: f32, elapsed: f32) -> f32 {
     create_kinetics::press::virtual_ticks(rpm, elapsed)
 }
@@ -1531,6 +1805,8 @@ fn decode(row: &[Value], palette: &mut Vec<State>) -> Option<(f32, Event)> {
         "move" => Event::Move(read(row, 2)?, read(row, 3)?, read(row, 4)?),
         "rotate" => Event::Rotate(read(row, 2)?, read(row, 3)?, read(row, 4)?),
         "pivot" => Event::Pivot(read(row, 2)?, read(row, 3)?),
+        "stabilize" => Event::Stabilize(read(row, 2)?, read(row, 3)?),
+        "grind" => Event::Grind(read(row, 2)?, read(row, 3)?, read(row, 4)?),
         "caption" => Event::Caption(
             read(row, 2)?,
             read(row, 3)?,
@@ -1615,6 +1891,22 @@ fn decode(row: &[Value], palette: &mut Vec<State>) -> Option<(f32, Event)> {
             };
             Event::Board(*positions.first()?, read(row, 4)?, edit)
         }
+        "birb" => Event::Birb(read(row, 2)?, read(row, 3)?, Pose::parse(row.get(4)?.as_str()?)?),
+        "birb_pose" => Event::BirbPose(read(row, 2)?, Pose::parse(row.get(3)?.as_str()?)?),
+        "birb_conductor" => Event::BirbConductor(read(row, 2)?, read(row, 3)?),
+        "cart" => Event::Cart(read(row, 2)?, read(row, 3)?, read(row, 4)?, read(row, 5)?),
+        "mob" => Event::Mob(read(row, 2)?, read(row, 3)?, read(row, 4)?, read(row, 5)?, nbt_entries(row.get(6)?)?),
+        "mob_data" => {
+            let entry = Value::Object(std::iter::once((row.get(3)?.as_str()?.to_owned(), row.get(4)?.clone())).collect());
+            let (key, tag) = nbt_entries(&entry)?.into_iter().next()?;
+            Event::MobData(read(row, 2)?, key, tag)
+        }
+        "entity_move" => Event::EntityMove(read(row, 2)?, read(row, 3)?, read(row, 4)?),
+        "entity_turn" => Event::EntityTurn(read(row, 2)?, read(row, 3)?, read(row, 4)?),
+        "entity_hide" => Event::EntityHide(read(row, 2)?, read(row, 3)?),
+        "poi" => Event::Poi(read(row, 2)?),
+        "item_motion" => Event::ItemMotion(read(row, 2)?, read(row, 3)?),
+        "item_set" => Event::ItemSet(read(row, 2)?),
         "marker" => Event::Marker,
         _ => return None,
     };
@@ -1655,6 +1947,8 @@ fn nbt_entries(value: &Value) -> Option<Vec<(String, Tag)>> {
                 "i" => Tag::Int(i32::try_from(value.as_i64()?).ok()?),
                 "f" => Tag::Float((value.as_f64()? as f32).to_bits()),
                 "b" => Tag::Byte(i8::from(value.as_bool()?)),
+                // A byte given as a number (a sheep's `Color`).
+                "y" => Tag::Byte(i8::try_from(value.as_i64()?).ok()?),
                 "s" => Tag::String(value.as_str()?.into()),
                 "item" => match value.as_str()? {
                     "" => Tag::Compound(crate::Compound::new()),
@@ -1676,6 +1970,21 @@ fn nbt_entries(value: &Value) -> Option<Vec<(String, Tag)>> {
                         })
                         .collect::<Option<_>>()?,
                 ),
+                // A tank's contents as the hose pulley saves them (`Tank`): the fluid and the amount.
+                "tank" => {
+                    let (fluid, amount): (String, i32) = FromJson::from_json(value)?;
+                    let mut tank = crate::Compound::new();
+                    tank.insert("id".into(), Tag::String(fluid.as_str().into()));
+                    tank.insert("amount".into(), Tag::Int(amount));
+                    Tag::Compound(tank)
+                }
+                // A shop's order (`TableClothBlockEntity.requestData`: `PackageOrderWithCrafts.simple` of one stack), valid.
+                "request" => {
+                    let mut data = AutoRequestData::<ItemStack>::default();
+                    data.encoded_request.stacks.push((crate::machines::package::key(&ItemStack::new(value.as_str()?, 1)), 1));
+                    data.is_valid = true;
+                    crate::machines::logistics::request_tag(&data)
+                }
                 "items" => Tag::List(
                     value.as_array()?.iter().map(|id| Some(crate::util::stack_tag(&ItemStack::new(id.as_str()?, 1)))).collect::<Option<_>>()?,
                 ),
@@ -1730,6 +2039,8 @@ fn set_nbt(stored: &mut Vec<(String, Tag)>, key: &str, tag: &Tag, at: i64) {
         stored.push((key.to_owned(), tag));
     };
     match (key, tag) {
+        // `EjectorBlockEntity.activateDeferred`: the lid is thrown open from this tick.
+        ("Launch", _) => put(stored, "LaunchedAt", Tag::Long(at)),
         ("VisualizedItems", _) => {
             put(stored, "VisualizedSince", Tag::Long(at));
             put(stored, key, tag.clone());

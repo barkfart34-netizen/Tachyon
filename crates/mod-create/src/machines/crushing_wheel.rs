@@ -24,6 +24,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use create_kinetics::generators::preferred_shaft;
+use create_kinetics::rules::belt_input;
 use create_kinetics::rules::crushing_wheel::{
     self as rules, Clock, Phase, SLOTS,
 };
@@ -65,6 +66,15 @@ const BYPASS_TICKS: i64 = 40;
 struct Crushing;
 
 pub fn hooks() -> Box<dyn Hooks> {
+    // `new DirectBeltInputBehaviour(this).onlyInsertWhen(this::supportsDirectBeltInput)`.
+    crate::belt::register_input(crate::belt::BeltInput {
+        claims: |block| block == CONTROLLER,
+        can_insert: |host, pos, side| {
+            util::facing(host, pos, "facing")
+                .is_some_and(|facing| belt_input::controller_takes_from(facing, side))
+        },
+        insert: |host, pos, _side, item, simulate| belt_insert(host, pos, &item.stack, simulate),
+    });
     Box::new(Crushing)
 }
 
@@ -389,6 +399,61 @@ fn apply_recipe(host: &mut dyn Host, slots: &mut [Option<ItemStack>]) {
     }
 }
 
+/// `handleInsertion` of the controller's behaviour: a stack goes into slot 0 of an empty controller
+/// that isn't crushing a mob (`simulate` only asks). The clock starts in the next tick, as for a
+/// hopper's item (`itemInserted`). Answers what is left.
+fn belt_insert(host: &mut dyn Host, pos: Pos, stack: &ItemStack, simulate: bool) -> ItemStack {
+    let dimension = host.dimension();
+    let Some(entity) = host.mod_block_entity(pos).filter(|e| &*e.id == CONTROLLER) else {
+        return stack.clone();
+    };
+    let crushing = with_runtime(dimension, pos, |state| state.entity.is_some());
+    let limit = host.max_stack_size(&stack.item).unwrap_or(64).min(64);
+    let moved = belt_input::controller_taken(!stack_has(&entity.items), crushing, stack.count, limit);
+    let mut rest = stack.clone();
+    rest.count -= moved;
+    if moved > 0 && !simulate {
+        let mut put = stack.clone();
+        put.count = moved;
+        host.change_mod_block_entity(pos, &mut |entity| {
+            let mut slots = slots_of(entity);
+            slots[0] = Some(put.clone());
+            entity.items = slots;
+        });
+        host.block_entity_sync(pos);
+    }
+    rest
+}
+
+/// The output step (`Output Items`, `Eject Items`): a controller that isn't facing up hands its
+/// results to a block that takes belt input one cell out and down, and keeps what that refuses
+/// (`return`: it never throws them out then); otherwise it throws them out. Answers whether the
+/// inventory is empty of results and the clock may be reset.
+fn output(host: &mut dyn Host, pos: Pos, facing: Dir, slots: &mut [Option<ItemStack>], now: i64) -> bool {
+    if let Some(next) = belt_input::controller_output_cell(pos, facing) {
+        match crate::belt::can_insert_from_side(&*host, next, facing) {
+            Some(false) => return false,
+            Some(true) => {
+                for slot in slots.iter_mut() {
+                    let Some(stack) = slot.clone() else { continue };
+                    let angle = (util::random() % 360) as i32;
+                    let item = create_kinetics::belt::Item::dropped(stack.clone(), 0, angle, true);
+                    let Some(rest) = crate::belt::handle_insertion(host, next, facing, &item, false, false) else {
+                        continue;
+                    };
+                    if rest.count != stack.count {
+                        *slot = (rest.count > 0).then_some(rest);
+                    }
+                }
+                return !stack_has(slots);
+            }
+            None => {}
+        }
+    }
+    eject(host, pos, facing, slots, now);
+    true
+}
+
 /// Throws every output out of the controller (`Eject Items`), each left alone by it afterwards.
 fn eject(host: &mut dyn Host, pos: Pos, facing: Dir, slots: &mut [Option<ItemStack>], now: i64) {
     let dimension = host.dimension();
@@ -507,10 +572,10 @@ fn controller_tick(host: &mut dyn Host, event: &mut BlockEntityTickEvent<'_>) {
                     sync = true;
                 }
                 Phase::Output => {
-                    eject(host, pos, facing, &mut slots, now);
+                    let done = output(host, pos, facing, &mut slots, now);
                     clock = Clock {
                         remaining: 0.0,
-                        applied: false,
+                        applied: !done,
                     };
                     sync = true;
                 }
@@ -518,10 +583,10 @@ fn controller_tick(host: &mut dyn Host, event: &mut BlockEntityTickEvent<'_>) {
         } else if stack_has(&slots) {
             // The results of a recipe wait in slots 1 on, with the clock applied: output them.
             if clock.tick(speed, 1) == Phase::Output {
-                eject(host, pos, facing, &mut slots, now);
+                let done = output(host, pos, facing, &mut slots, now);
                 clock = Clock {
                     remaining: 0.0,
-                    applied: false,
+                    applied: !done,
                 };
                 sync = true;
             }

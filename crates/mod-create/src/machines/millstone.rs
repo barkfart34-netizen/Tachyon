@@ -14,6 +14,7 @@
 use create_kinetics::rules::millstone::{
     self as rules, INPUT_SLOTS, OUTPUT_SLOTS, Step, TOP_SCAN,
 };
+use create_kinetics::rules::belt_input::{Held, input_taken};
 use create_kinetics::{Axis, Kind, Node};
 use crate::compat::{
     BlockEntityContainerEvent, BlockEntityEvent, BlockEntitySubmitEvent, BlockEntityTickEvent,
@@ -38,6 +39,12 @@ const CENTRE: [f32; 3] = [0.5; 3];
 struct Millstone;
 
 pub fn hooks() -> Box<dyn Hooks> {
+    // `new DirectBeltInputBehaviour(this)`: every side, the item handler's insertion.
+    crate::belt::register_input(crate::belt::BeltInput {
+        claims: |block| block == ID,
+        can_insert: |_, _, _| true,
+        insert: |host, pos, _side, item, simulate| belt_insert(host, pos, &item.stack, simulate),
+    });
     Box::new(Millstone)
 }
 
@@ -95,23 +102,45 @@ fn insert_input(host: &dyn Host, slots: &mut [Option<ItemStack>], stack: ItemSta
         return stack;
     }
     let limit = rules::SLOT_LIMIT.min(max_stack(host, &stack));
+    let held = match &slots[0] {
+        None => Held::Empty,
+        Some(have) if util::same_item(have, &stack) => Held::Same(have.count),
+        Some(_) => Held::Other,
+    };
+    let moved = input_taken(held, stack.count, limit);
     let mut rest = stack.clone();
-    match &mut slots[0] {
-        Some(have) => {
-            if !util::same_item(have, &stack) {
-                return stack;
+    rest.count -= moved;
+    if moved > 0 {
+        match &mut slots[0] {
+            Some(have) => have.count += moved,
+            empty => {
+                let mut put = stack;
+                put.count = moved;
+                *empty = Some(put);
             }
-            let moved = limit.saturating_sub(have.count).min(stack.count);
-            have.count += moved;
-            rest.count -= moved;
         }
-        empty => {
-            let moved = limit.min(stack.count);
-            let mut put = stack;
-            put.count = moved;
-            rest.count -= moved;
-            *empty = Some(put);
-        }
+    }
+    rest
+}
+
+/// `DirectBeltInputBehaviour` of the millstone, on any side: a belt end, chute, funnel, ejector or
+/// tunnel hands the stack to the input slot (`insertItemStacked`; `simulate` only asks).
+fn belt_insert(
+    host: &mut dyn Host,
+    pos: [i32; 3],
+    stack: &ItemStack,
+    simulate: bool,
+) -> ItemStack {
+    let Some(entity) = host.mod_block_entity(pos).filter(|e| e.id == ID) else {
+        return stack.clone();
+    };
+    let mut slots = slots_of(&entity);
+    let rest = insert_input(&*host, &mut slots, stack.clone());
+    if rest.count != stack.count && !simulate {
+        host.change_mod_block_entity(pos, &mut |entity| {
+            store(entity, slots.clone());
+        });
+        host.block_entity_sync(pos);
     }
     rest
 }

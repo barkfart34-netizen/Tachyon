@@ -82,17 +82,19 @@ pub fn stage_create_horizon(
     // Remove legacy/older stamps when migrating cleanly.
     let _ = fs::remove_file(dest_dir.join(".tachyon-create"));
     let _ = fs::remove_file(dest_dir.join(".tachyon-create-horizon-v1"));
+    let _ = fs::remove_file(dest_dir.join(".tachyon-create-horizon-v2"));
     let _ = fs::remove_file(dest_dir.join(".tachyon-fix"));
     fs::write(dest_dir.join("horizon-mod.toml"), manifest)
         .map_err(|e| format!("{}: {e}", dest_dir.join("horizon-mod.toml").display()))?;
 
     import_goggles(&en_us, &spec.goggles, dest_dir)?;
+    import_gui(&mut jar, &entries, dest_dir)?;
     let ponder_models = import_ponder(decl_dir, &mut jar, &entries, &en_us, dest_dir)?;
     import_assets(&spec, &mut jar, &entries, dest_dir, &ponder_models)?;
 
     fs::write(
         dest_dir.join(horizon_client::tachyon_native_mods::CREATE_HORIZON_STAMP),
-        "create-horizon d58c0538a6 / create 6.0.10\n",
+        "create-horizon 5dff5d42d7 / create 6.0.10\n",
     )
     .map_err(|e| format!("write stamp: {e}"))?;
     Ok(())
@@ -158,6 +160,46 @@ fn copy_dir_all(src: &Path, dst: &Path) -> Result<(), String> {
             copy_dir_all(&entry.path(), &to)?;
         } else if ty.is_file() {
             fs::copy(entry.path(), &to).map_err(|e| format!("{}: {e}", to.display()))?;
+        }
+    }
+    Ok(())
+}
+
+const GUI_SHEETS: &[&str] = &[
+    "schedule_2",
+    "assemble",
+    "widgets",
+    "icons",
+    "value_settings",
+    "clipboard",
+    "schematics",
+    "schematics_2",
+    "toolbox",
+    "stock_keeper",
+    "stock_keeper_categories",
+    "requester",
+    "schedule",
+    "display_link",
+    "filters",
+    "filters_2",
+    "player_inventory",
+    "curiosities_2",
+    "sequencer",
+];
+
+// --- GUI sheets from Create's jar ----------------------------------------------------------------
+
+fn import_gui<R: Read + std::io::Seek>(
+    jar: &mut ZipArchive<R>,
+    entries: &HashSet<String>,
+    dest_dir: &Path,
+) -> Result<(), String> {
+    let has_gui_sheets = entries.contains(&format!("{PREFIX}textures/gui/value_settings.png"));
+    for &sheet in GUI_SHEETS {
+        let rel = format!("textures/gui/{sheet}.png");
+        let full = format!("{PREFIX}{rel}");
+        if has_gui_sheets || entries.contains(&full) {
+            copy_jar_asset(jar, dest_dir, &rel)?;
         }
     }
     Ok(())
@@ -467,6 +509,7 @@ fn import_assets<R: Read + std::io::Seek>(
             write_json_compact(&large, &val)?;
         }
     }
+    write_wheel_wood_models(dest_dir)?;
 
     // Sounds.json + referenced .ogg files.
     let sounds_raw = copy_jar_asset(jar, dest_dir, "sounds.json")?;
@@ -507,6 +550,48 @@ fn import_assets<R: Read + std::io::Seek>(
         let mcmeta = format!("{rel}.mcmeta");
         if entries.contains(&format!("{PREFIX}{mcmeta}")) {
             copy_jar_asset(jar, dest_dir, &mcmeta)?;
+        }
+    }
+    Ok(())
+}
+
+/// Generates non-spruce wood variants for water wheels (`wheel_woods.py` + `rules::wheel_material`).
+fn write_wheel_wood_models(dest_dir: &Path) -> Result<(), String> {
+    const NON_SPRUCE_WOODS: &[(&str, &str, &str, &str)] = &[
+        ("oak", "block/oak_planks", "block/oak_log", "block/oak_log_top"),
+        ("birch", "block/birch_planks", "block/birch_log", "block/birch_log_top"),
+        ("jungle", "block/jungle_planks", "block/jungle_log", "block/jungle_log_top"),
+        ("acacia", "block/acacia_planks", "block/acacia_log", "block/acacia_log_top"),
+        ("dark_oak", "block/dark_oak_planks", "block/dark_oak_log", "block/dark_oak_log_top"),
+        ("mangrove", "block/mangrove_planks", "block/mangrove_log", "block/mangrove_log_top"),
+        ("cherry", "block/cherry_planks", "block/cherry_log", "block/cherry_log_top"),
+        ("pale_oak", "block/pale_oak_planks", "block/pale_oak_log", "block/pale_oak_log_top"),
+        ("bamboo", "block/bamboo_planks", "block/bamboo_block", "block/bamboo_block_top"),
+        ("crimson", "block/crimson_planks", "block/crimson_stem", "block/crimson_stem_top"),
+        ("warped", "block/warped_planks", "block/warped_stem", "block/warped_stem_top"),
+    ];
+    for (base, large) in [
+        ("water_wheel/wheel", false),
+        ("large_water_wheel/block", true),
+        ("large_water_wheel/block_extension", true),
+    ] {
+        let src = dest_dir.join(PREFIX).join(format!("models/block/{base}.json"));
+        if !src.is_file() {
+            continue;
+        }
+        let template: Value = read_json(&src)?;
+        let stem = src
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| format!("invalid model filename: {}", src.display()))?;
+        for &(wood, planks, log, top) in NON_SPRUCE_WOODS {
+            let mut variant = template.clone();
+            variant["textures"] = if large {
+                json!({ "log": log, "planks": planks, "log_top": top })
+            } else {
+                json!({ "log": log, "planks": planks })
+            };
+            write_json_compact(&src.with_file_name(format!("{stem}_{wood}.json")), &variant)?;
         }
     }
     Ok(())
@@ -924,6 +1009,35 @@ fn parse_board_data(root: &Compound, palette: &[PaletteEntry]) -> Vec<Value> {
     out
 }
 
+fn parse_station_data(root: &Compound, palette: &[PaletteEntry]) -> Vec<Value> {
+    let Some(Tag::List(items)) = nbt_get(root, "blocks") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let Tag::Compound(entry) = item else { continue };
+        let Some(pos) = nbt_i32_triple(nbt_get(entry, "pos")) else {
+            continue;
+        };
+        let Some(state_idx) = tag_i32(nbt_get(entry, "state")).and_then(|i| usize::try_from(i).ok())
+        else {
+            continue;
+        };
+        if palette.get(state_idx).map(|(n, _)| n.as_str()) != Some("create:track_station") {
+            continue;
+        }
+        let Some(Tag::Compound(be)) = nbt_get(entry, "nbt") else {
+            continue;
+        };
+        let Some(offset) = nbt_block_pos(nbt_get(be, "TargetTrack")) else {
+            continue;
+        };
+        let positive = tag_i32(nbt_get(be, "TargetDirection")).is_some_and(|v| v != 0);
+        out.push(json!([pos, offset, positive]));
+    }
+    out
+}
+
 fn opposite_dir(v: &str) -> &str {
     match v {
         "north" => "south",
@@ -1330,6 +1444,7 @@ fn import_ponder<R: Read + std::io::Seek>(
         let arms = parse_arm_points(&root);
         let tanks = parse_tank_data(&root, &palette);
         let boards = parse_board_data(&root, &palette);
+        let stations = parse_station_data(&root, &palette);
         let timeline = json!({
             "size": size,
             "palette": palette,
@@ -1340,6 +1455,7 @@ fn import_ponder<R: Read + std::io::Seek>(
             "arms": arms,
             "tanks": tanks,
             "boards": boards,
+            "stations": stations,
             "duration": end.max(80),
             "bounds": bounds,
             "scale": scale,
@@ -1418,7 +1534,7 @@ mod tests {
         write_json_compact(
             &decl.join("assets_spec.json"),
             &json!({
-                "models": ["block/shaft_half"],
+                "models": ["block/shaft_half", "block/water_wheel/wheel"],
                 "base_blocks": ["shaft"],
                 "door_blocks": [],
                 "static_blockstates": {},
@@ -1457,9 +1573,14 @@ mod tests {
             z.start_file("assets/create/blockstates/shaft.json", opts).unwrap();
             z.write_all(br#"{"variants":{"axis=x":{"model":"create:block/shaft"}}}"#)
                 .unwrap();
-            for m in ["block/shaft", "block/shaft_half", "item/shaft"] {
+            for m in ["block/shaft", "block/shaft_half", "block/water_wheel/wheel", "item/shaft"] {
                 z.start_file(format!("assets/create/models/{m}.json"), opts).unwrap();
                 z.write_all(br#"{"textures":{"0":"create:block/axis"}}"#).unwrap();
+            }
+            for sheet in GUI_SHEETS {
+                z.start_file(format!("assets/create/textures/gui/{sheet}.png"), opts)
+                    .unwrap();
+                z.write_all(b"PNG").unwrap();
             }
             z.start_file("assets/create/sounds.json", opts).unwrap();
             z.write_all(br#"{"cog":{"sounds":["create:cog"]}}"#).unwrap();
@@ -1473,10 +1594,28 @@ mod tests {
         stage_create_horizon(&decl, &jar, &dest).unwrap();
         assert!(dest.join(horizon_client::tachyon_native_mods::CREATE_HORIZON_STAMP).is_file());
         assert!(dest.join("assets/create/textures/block/axis.png").is_file());
+        assert!(dest.join("assets/create/textures/gui/value_settings.png").is_file());
+        assert!(dest.join("assets/create/textures/gui/filters.png").is_file());
+        assert!(dest.join("assets/create/models/block/water_wheel/wheel_oak.json").is_file());
         assert!(dest.join("assets/create/sounds/cog.ogg").is_file());
         let goggles: Value = read_json(&dest.join("assets/create/goggles/lang.json")).unwrap();
         assert_eq!(goggles["create.gui.goggles.kinetic_stats"], "Kinetic Stats");
         assert!(goggles.get("unrelated").is_none());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[ignore = "requires Create 6.0.10 JAR path in CREATE_JAR env var"]
+    fn stage_create_horizon_from_env_jar() {
+        let jar_path = std::env::var("CREATE_JAR").expect("CREATE_JAR env var must be set");
+        let decl = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tachyon/content/_create_decl");
+        let dest = scratch("real-jar");
+        stage_create_horizon(&decl, Path::new(&jar_path), &dest).unwrap();
+        assert!(dest.join(horizon_client::tachyon_native_mods::CREATE_HORIZON_STAMP).is_file());
+        assert!(dest.join("assets/create/textures/gui/value_settings.png").is_file());
+        assert!(dest.join("assets/create/textures/gui/filters.png").is_file());
+        assert!(dest.join("assets/create/models/block/water_wheel/wheel_oak.json").is_file());
+        assert!(dest.join("assets/create/ponder/catalog.json").is_file());
+        let _ = fs::remove_dir_all(&dest);
     }
 }

@@ -27,6 +27,15 @@ pub struct BlockCell {
     /// Analog cruise throttle trim for `simulated:throttle_lever` (`-1.0..=1.0`, `0.0` = neutral).
     #[serde(default)]
     pub throttle_level: f32,
+    /// Custom minimum Y altitude threshold for `simulated:altitude_sensor` (`0.0` = default `64.0`, clamped `-64.0..=384.0`).
+    #[serde(default)]
+    pub altitude_min: f32,
+    /// Custom maximum Y altitude threshold for `simulated:altitude_sensor` (`0.0` = default `256.0`, clamped `-64.0..=384.0`).
+    #[serde(default)]
+    pub altitude_max: f32,
+    /// Custom max speed threshold in blocks/s for `simulated:velocity_sensor` (`0.0` = default `30.0`, range `2.0..=64.0`).
+    #[serde(default)]
+    pub velocity_max: f32,
 }
 
 impl BlockCell {
@@ -43,6 +52,9 @@ impl BlockCell {
             suspension_stiffness: 0.0,
             steering_limit_deg: 0.0,
             throttle_level: 0.0,
+            altitude_min: 0.0,
+            altitude_max: 0.0,
+            velocity_max: 0.0,
         }
     }
 }

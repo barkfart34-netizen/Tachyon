@@ -554,7 +554,7 @@ impl Hooks for Pulley {
         } else {
             actor_draw::Motion::Slide(pulley_rules::speed(moved).abs())
         });
-        engine::draw_blocks(host, draw, &parsed, base);
+        engine::draw_blocks_at(host, draw, &parsed, base, Some(event.pos));
     }
 
     /// Where the rope and the structure draw: below the pulley, as far as the rope goes.

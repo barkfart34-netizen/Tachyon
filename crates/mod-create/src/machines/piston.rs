@@ -491,7 +491,7 @@ impl Hooks for Piston {
         } else {
             actor_draw::Motion::Slide(speed.abs())
         });
-        engine::draw_blocks(host, draw, &parsed, base);
+        engine::draw_blocks_at(host, draw, &parsed, base, Some(event.pos));
     }
 
     /// Where the structure draws: from the piston along the facing for the whole extension.

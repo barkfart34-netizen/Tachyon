@@ -241,18 +241,45 @@ pub fn spawn_item(
     motion: [f64; 3],
     pickup_delay: i16,
 ) -> Option<u32> {
-    let mut nbt = Compound::new();
-    nbt.insert("Item".into(), stack_tag(stack));
-    nbt.insert(
-        "Motion".into(),
-        Tag::List(motion.iter().map(|m| Tag::Double(m.to_bits())).collect()),
-    );
-    nbt.insert("PickupDelay".into(), Tag::Short(pickup_delay));
     let dimension = host.dimension();
-    let id = host.summon(dimension, "minecraft:item", at, nbt)?;
+    // A summon may refuse an item compound whose components it can't read (a package's): then the
+    // plain item is summoned and the stack is set whole after, so a refused summon never loses a
+    // stack the caller has already taken out of somewhere.
+    let mut plain = false;
+    let id = [true, false].into_iter().find_map(|with_components| {
+        plain = !with_components;
+        let mut nbt = Compound::new();
+        let item = if with_components { stack_tag(stack) } else { plain_stack_tag(stack) };
+        nbt.insert("Item".into(), item);
+        nbt.insert(
+            "Motion".into(),
+            Tag::List(motion.iter().map(|m| Tag::Double(m.to_bits())).collect()),
+        );
+        nbt.insert("PickupDelay".into(), Tag::Short(pickup_delay));
+        host.summon(dimension, "minecraft:item", at, nbt)
+    })?;
     // Components the summon's item compound can't carry are set whole.
-    host.set_item_entity(dimension, id, stack.clone());
+    if !host.set_item_entity(dimension, id, stack.clone()) && plain && with_components_lost(stack) {
+        // The entity holds a stack without its components: take it away and say so.
+        let mut none = stack.clone();
+        none.count = 0;
+        host.set_item_entity(dimension, id, none);
+        return None;
+    }
     Some(id)
+}
+
+/// Whether the stack has data that a plain summon would lose.
+fn with_components_lost(stack: &ItemStack) -> bool {
+    stack.damage != 0 || stack.extra.is_some()
+}
+
+/// `stack_tag` without the components: id and count only.
+pub fn plain_stack_tag(stack: &ItemStack) -> Tag {
+    let mut tag = Compound::new();
+    tag.insert("id".into(), Tag::String((&*stack.item).into()));
+    tag.insert("count".into(), Tag::Int(stack.count as i32));
+    Tag::Compound(tag)
 }
 
 /// The Wrench on a block of yours, from `Hooks::use_item_on`: call it once you know the block at

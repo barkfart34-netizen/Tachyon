@@ -13,8 +13,8 @@
 //! - A coupling does not survive a restart of the game: minecart entity ids change, so a saved
 //!   coupling whose ids no longer name its carts is dropped (the item is not returned).
 //! - A coupling is drawn as a line between the two carts, not Create's chain model.
-//! - Carts can't be coupled through a contraption (`CouplingHandler.tryToCoupleCarts` with no
-//!   player), and a coupled pair doesn't block riders from mounting.
+//! - A Cart Assembler with a second assembler and cart couples them with no player (`machines::coupling::couple`) and the
+//!   structure spans the pair (`minecart_contraption.rs`); a coupled pair doesn't block riders from mounting.
 
 /// `CKinetics.maxCartCouplingLength`: the default of the config (32 blocks).
 pub const MAX_LENGTH: i32 = 32;

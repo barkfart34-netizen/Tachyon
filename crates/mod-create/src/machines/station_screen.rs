@@ -5,13 +5,16 @@
 //! server's half (the station's state sent while the screen is open, applying the edits) is `track_station.rs`.
 //!
 //! Known differences from Create, for the README (the rest are in the rules' header):
-//! - The window is flat rectangles and text, not Create's textures; the train's icon is plain blocks of the icon's width, and the
-//!   station's 3D model and flag at the window's corner (`renderAdditional`) aren't drawn.
-//! - Buttons carry a short word where Create has an icon (the tooltip has the full name).
+//! - The window, the buttons, the text box, the pencils and the train icons are Create's own textures (`schedule_2.png`,
+//!   `assemble.png`, `widgets.png`, `icons.png`, imported from the player's jar at staging, layout in
+//!   `rules::gui_textures`). Where a sheet is missing (a jar-less dev build) the window is flat rectangles and text, the train's
+//!   icon plain blocks of the icon's width and the buttons carry a short word (the tooltip has the full name).
+//! - The station's 3D model and flag at the window's corner (`renderAdditional`) aren't drawn.
 //! - `StationBlockEntity.computerBehaviour` (the ComputerCraft screen) isn't ported.
 
 use std::sync::{Mutex, PoisonError};
 
+use create_kinetics::rules::gui_textures::{self as tex, Gui};
 use create_kinetics::rules::trains::station_screen::{
     self as rules, assembly_layout, station_layout, AssemblyScreen, AssemblyTick, Message, NameBox, StationScreen, StationView, TextField,
 };
@@ -20,6 +23,7 @@ use crate::compat::{
     ScreenMouseButtonPressedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, Text,
 };
 
+use super::gui_draw::{blit, blit_all};
 use super::track_station::{EDIT_CHANNEL, OPEN_CHANNEL, VIEW_CHANNEL};
 
 /// The mod's own screens belong to mod `create` (Ponder's and the value board's too: only one is open at a time).
@@ -351,7 +355,14 @@ fn rect(host: &dyn Host, event: &mut ScreenRenderPostEvent<'_>, x: i32, y: i32, 
     host.fill(event.batch, [x as f32, y as f32, w as f32, h as f32], argb);
 }
 
-/// A button: returns whether the pointer is on it.
+/// What a button shows when the sheets are there: `IconButton` (18 wide) or `WideIconButton` (26) with its icon.
+#[derive(Clone, Copy)]
+struct Art {
+    wide: bool,
+    icon: Gui,
+}
+
+/// A button: returns whether the pointer is on it. `art` is its Create texture, or none for the flat stand-in with `label`.
 #[allow(clippy::too_many_arguments)]
 fn button(
     host: &dyn Host,
@@ -360,9 +371,15 @@ fn button(
     at: rules::Rect,
     on: bool,
     label: &str,
+    art: Option<Art>,
 ) -> bool {
     let (x, y) = (corner.0 + at.x, corner.1 + at.y);
     let hovered = on && at.contains(corner.0, corner.1, event.screen.mouse);
+    if let Some(art) = art {
+        let background = tex::button_background(on, hovered, false, false);
+        blit_all(host, event.batch, &tex::icon_button(x, y, art.wide, background, art.icon));
+        return hovered;
+    }
     rect(host, event, x - 1, y - 1, at.w + 2, at.h + 2, FRAME);
     rect(host, event, x, y, at.w, at.h, if !on { BUTTON_OFF } else if hovered { BUTTON_HOVER } else { BUTTON });
     let ink = if on { 0x30_2820 } else { 0x77_7366 };
@@ -389,13 +406,21 @@ fn draw(host: &dyn Host, event: &mut ScreenRenderPostEvent<'_>, open: &mut Open)
     let corner = open.corner();
     let (left, top) = corner;
     let height = open.height();
-    rect(host, event, left - 2, top - 2, rules::STATION_WIDTH + 4, height + 4, FRAME);
-    rect(host, event, left, top, rules::STATION_WIDTH, height, PANEL);
+    // `background.render(graphics, x, y)`: Create's window, or the flat panel where the sheet isn't in the package.
+    let window = match open.kind {
+        Kind::Station => tex::STATION,
+        Kind::Assembly => tex::STATION_ASSEMBLING,
+    };
+    let textured = blit(host, event.batch, &window.render(left, top));
+    if !textured {
+        rect(host, event, left - 2, top - 2, rules::STATION_WIDTH + 4, height + 4, FRAME);
+        rect(host, event, left, top, rules::STATION_WIDTH, height, PANEL);
+    }
     let mouse = event.screen.mouse;
     let mut tip: Option<Vec<String>> = None;
     match open.kind {
-        Kind::Station => draw_station(host, event, open, corner, &mut tip),
-        Kind::Assembly => draw_assembly(host, event, open, corner, &mut tip),
+        Kind::Station => draw_station(host, event, open, corner, textured, &mut tip),
+        Kind::Assembly => draw_assembly(host, event, open, corner, textured, &mut tip),
     }
     if let Some(lines) = tip {
         let lines: Vec<Text> = lines.into_iter().map(Text::literal).collect();
@@ -403,7 +428,14 @@ fn draw(host: &dyn Host, event: &mut ScreenRenderPostEvent<'_>, open: &mut Open)
     }
 }
 
-fn draw_station(host: &dyn Host, event: &mut ScreenRenderPostEvent<'_>, open: &mut Open, corner: (i32, i32), tip: &mut Option<Vec<String>>) {
+fn draw_station(
+    host: &dyn Host,
+    event: &mut ScreenRenderPostEvent<'_>,
+    open: &mut Open,
+    corner: (i32, i32),
+    textured: bool,
+    tip: &mut Option<Vec<String>>,
+) {
     let (left, top) = corner;
     // The station's name, centred in the strip along the top.
     let name = open.name.value();
@@ -411,7 +443,10 @@ fn draw_station(host: &dyn Host, event: &mut ScreenRenderPostEvent<'_>, open: &m
     field(host, event, &open.name, nx, top + 4, NAME_INK);
     if !open.name.focused {
         // The hint that it can be edited (`STATION_EDIT_NAME`).
-        host.text(event.batch, "(edit)", [(nx + host.text_width(&name) as i32 + 5) as f32, (top + 4) as f32], 0xA0_8F77, false);
+        let at = nx + host.text_width(&name) as i32 + 5;
+        if !textured || !blit(host, event.batch, &tex::STATION_EDIT_NAME.render(at, top + 1)) {
+            host.text(event.batch, "(edit)", [at as f32, (top + 4) as f32], 0xA0_8F77, false);
+        }
     }
 
     match open.station.displayed.clone() {
@@ -424,6 +459,13 @@ fn draw_station(host: &dyn Host, event: &mut ScreenRenderPostEvent<'_>, open: &m
             let icon_end = {
                 let strip = rules::icon_strip(&train.spacings, open.view.train_backwards, position, rules::STATION_WIDTH);
                 for piece in &strip {
+                    // `icon.render` on `assemble.png`, faded at both ends of the window.
+                    if textured {
+                        let at = [left as f32 + position, (top + rules::station_layout::ICON_ROW_Y) as f32];
+                        if blit(host, event.batch, &tex::train_piece(rules::icon_type(&train.icon), piece, at[0], at[1])) {
+                            continue;
+                        }
+                    }
                     let alpha = ((piece.alpha.clamp(0.0, 1.0)) * 255.0) as u32;
                     let colour = if piece.length_or_engine == rules::ENGINE { 0x6E_3B3B } else { 0x8A_7B5E };
                     let x = left + position as i32 + piece.x;
@@ -433,42 +475,76 @@ fn draw_station(host: &dyn Host, event: &mut ScreenRenderPostEvent<'_>, open: &m
                 strip.last().map_or(0, |p| p.x + p.width)
             };
             // The text box with the train's name, and the tip of its speech bubble under the icon.
-            rect(host, event, left + 21, top + 42, 150, 48, TEXTBOX);
-            rect(host, event, left + rules::speech_x(position, icon_end) as i32, top + 38, 8, 6, TEXTBOX);
+            let speech = rules::speech_x(position, icon_end);
+            if !(textured && blit_all(host, event.batch, &tex::station_textbox(left, top))) {
+                rect(host, event, left + 21, top + 42, 150, 48, TEXTBOX);
+            }
+            if !(textured && blit(host, event.batch, &tex::station_speech(left, top, speech))) {
+                rect(host, event, left + speech as i32, top + 38, 8, 6, TEXTBOX);
+            }
             let tname = open.train_name.value();
             let tx = rules::name_box_x(left, rules::STATION_WIDTH, host.text_width(&tname), station_layout::TRAIN_NAME_BOX.w);
             field(host, event, &open.train_name, tx, top + 47, TRAIN_INK);
             if !open.train_name.focused {
-                host.text(event.batch, "(edit)", [(tx + host.text_width(&tname) as i32 + 5).min(left + 156) as f32, (top + 47) as f32], 0x8A_8A8A, false);
+                let at = (tx + host.text_width(&tname) as i32 + 5).min(left + 156);
+                if !textured || !blit(host, event.batch, &tex::STATION_EDIT_TRAIN_NAME.render(at, top + 44)) {
+                    host.text(event.batch, "(edit)", [at as f32, (top + 47) as f32], 0x8A_8A8A, false);
+                }
+                if textured && host.text_width(&tname) > station_layout::TRAIN_NAME_BOX.w as f32 {
+                    host.text(event.batch, "...", [(left + 26) as f32, (top + 47) as f32], 0xA6_A6A6, false);
+                }
             }
         }
     }
 
     // The buttons.
     let st = &open.station;
-    if st.new_train.visible && button(host, event, corner, station_layout::NEW_TRAIN, st.new_train.active, "+") {
+    let art = |wide: bool, icon: Gui| textured.then_some(Art { wide, icon });
+    if st.new_train.visible && button(host, event, corner, station_layout::NEW_TRAIN, st.new_train.active, "+", art(true, tex::I_NEW_TRAIN)) {
         *tip = Some(StationScreen::assembly_tooltip_lines(&open.view, "create_train"));
     }
-    if st.disassemble.visible && button(host, event, corner, station_layout::DISASSEMBLE, st.disassemble.active, "-") {
+    if st.disassemble.visible
+        && button(host, event, corner, station_layout::DISASSEMBLE, st.disassemble.active, "-", art(true, tex::I_DISASSEMBLE_TRAIN))
+    {
         *tip = Some(StationScreen::assembly_tooltip_lines(&open.view, "disassemble_train"));
     }
     if st.drop_schedule.visible
-        && button(host, event, corner, station_layout::DROP_SCHEDULE, st.drop_schedule.active, "S")
+        && button(host, event, corner, station_layout::DROP_SCHEDULE, st.drop_schedule.active, "S", art(false, tex::I_VIEW_SCHEDULE))
         && let Some(key) = StationScreen::drop_schedule_tooltip(&open.view)
     {
         *tip = Some(vec![rules::say(key, &[])]);
     }
-    button(host, event, corner, station_layout::CONFIRM, true, "OK");
+    button(host, event, corner, station_layout::CONFIRM, true, "OK", art(false, tex::I_CONFIRM));
 
     // "Onboard Door Control".
     host.item(event.batch, "create:train_door", [(left + station_layout::DOOR_ITEM.0) as f32, (top + station_layout::DOOR_ITEM.1) as f32], 16.0);
     let door = open.station.door;
-    if button(host, event, corner, station_layout::DOOR_CONTROL, true, door.long()) {
+    if textured {
+        // `DoorControl.createWidget`: the window's texture already holds the box, the label is white with a shadow at (4, 6).
+        let hovered = station_layout::DOOR_CONTROL.contains(left, top, event.screen.mouse);
+        host.text(
+            event.batch,
+            door.short(),
+            [(left + station_layout::DOOR_CONTROL.x + 4) as f32, (top + station_layout::DOOR_CONTROL.y + 6) as f32],
+            0xFF_FFFF,
+            true,
+        );
+        if hovered {
+            *tip = Some(vec!["Onboard Door Control".to_owned()]);
+        }
+    } else if button(host, event, corner, station_layout::DOOR_CONTROL, true, door.long(), None) {
         *tip = Some(vec!["Onboard Door Control".to_owned()]);
     }
 }
 
-fn draw_assembly(host: &dyn Host, event: &mut ScreenRenderPostEvent<'_>, open: &mut Open, corner: (i32, i32), tip: &mut Option<Vec<String>>) {
+fn draw_assembly(
+    host: &dyn Host,
+    event: &mut ScreenRenderPostEvent<'_>,
+    open: &mut Open,
+    corner: (i32, i32),
+    textured: bool,
+    tip: &mut Option<Vec<String>>,
+) {
     let (left, top) = corner;
     let title = rules::say("assembly_title", &[]);
     host.text(event.batch, &title, [left as f32 + rules::STATION_WIDTH as f32 / 2.0 - host.text_width(&title) / 2.0, top as f32 + 4.0], 0x0E_2233, false);
@@ -483,13 +559,15 @@ fn draw_assembly(host: &dyn Host, event: &mut ScreenRenderPostEvent<'_>, open: &
             host.text(event.batch, row, [x, (top + line.y + 9 * i as i32) as f32], line.color, false);
         }
     }
-    if button(host, event, corner, assembly_layout::QUIT, true, "X") {
+    let art = |wide: bool, icon: Gui| textured.then_some(Art { wide, icon });
+    if button(host, event, corner, assembly_layout::QUIT, true, "X", art(false, tex::I_DISABLE)) {
         *tip = Some(vec![rules::say("cancel", &[])]);
     }
-    if button(host, event, corner, assembly_layout::TOGGLE, open.assembly.toggle_active, "Go") {
+    if button(host, event, corner, assembly_layout::TOGGLE, open.assembly.toggle_active, "Go", art(true, tex::I_ASSEMBLE_TRAIN)) {
         *tip = Some(vec![rules::say("assemble_train", &[])]);
     }
-    if button(host, event, corner, assembly_layout::CONFIRM, true, "-") {
+    // `AssemblyScreen.init` swaps the confirm button's icon for `I_PRIORITY_VERY_LOW`.
+    if button(host, event, corner, assembly_layout::CONFIRM, true, "-", art(false, tex::I_PRIORITY_VERY_LOW)) {
         *tip = Some(vec![rules::say("close", &[])]);
     }
 }

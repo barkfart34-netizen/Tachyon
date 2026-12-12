@@ -142,6 +142,56 @@ fn uuid_of(host: &mut dyn Host, id: u32) -> Option<String> {
     host.entity_uuid(entity).map(|uuid| format!("{uuid:032x}"))
 }
 
+/// The carts coupled to `cart` (`MinecartController.getCoupledCart`).
+pub(super) fn partners_of(host: &mut dyn Host, cart: u32) -> Vec<u32> {
+    load(host)
+        .iter()
+        .filter_map(|s| {
+            if s.link.a == cart {
+                Some(s.link.b)
+            } else if s.link.b == cart {
+                Some(s.link.a)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// `MinecartController.removeConnection` on both carts: the coupling between `a` and `b` is dropped (no item is
+/// returned: it is not a player's).
+pub(super) fn decouple(host: &mut dyn Host, a: u32, b: u32) {
+    let mut saved = load(host);
+    let before = saved.len();
+    saved.retain(|s| !((s.link.a == a && s.link.b == b) || (s.link.a == b && s.link.b == a)));
+    if saved.len() != before {
+        store(host, &saved);
+    }
+}
+
+/// `CouplingHandler.tryToCoupleCarts(null, level, first, second)`: couples two carts with no player and no item.
+/// True when they are coupled afterwards (an existing coupling counts).
+pub(super) fn couple(host: &mut dyn Host, first: u32, second: u32) -> bool {
+    let mut saved = load(host);
+    let links: Vec<Link> = saved.iter().map(|s| s.link).collect();
+    let positions = host
+        .entity(first)
+        .zip(host.entity(second))
+        .and_then(|(a, b)| host.entity_position(a).zip(host.entity_position(b)));
+    let Some((pa, pb)) = positions else { return false };
+    let distance = ((pa[0] - pb[0]).powi(2) + (pa[1] - pb[1]).powi(2) + (pa[2] - pb[2]).powi(2)).sqrt();
+    match rules::try_couple(&links, first, second, distance, rules::MAX_LENGTH) {
+        Ok(link) => {
+            let (Some(ua), Some(ub)) = (uuid_of(host, first), uuid_of(host, second)) else { return false };
+            saved.push(Saved { link, uuids: [ua, ub] });
+            store(host, &saved);
+            true
+        }
+        Err(rules::Refusal::Already) => true,
+        Err(_) => false,
+    }
+}
+
 impl Hooks for Coupling {
     /// `MinecartCouplingItem.handleInteractionWithMinecart`.
     fn interact_entity(&self, host: &mut dyn Host, event: &mut InteractEntityEvent<'_>) -> Flow {

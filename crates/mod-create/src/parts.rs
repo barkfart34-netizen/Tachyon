@@ -6,7 +6,7 @@ use mod_api::{
     BlockEntityTicksEvent, BlockEntityUpdateTagEvent, BlockPart, BlockSignalEvent, BlockState, CanSurviveEvent,
     ClientHost, Compound, Flow, HasAnalogOutputEvent, Host, HostSide, InteractionResult, ItemPart, IsSignalSourceEvent, LevelHost,
     LevelSide, LevelTicksHost, LevelWriteHost, NeighborChangedEvent, ServerHost, StateForPlacementEvent,
-    TickBlockEvent, UpdateShapeEvent, UseItemOnEvent,
+    RandomTickEvent, TickBlockEvent, UpdateShapeEvent, UseItemOnEvent,
 };
 
 use crate::compat::{events, items, world};
@@ -47,6 +47,10 @@ impl BlockPart for CreateBlock {
     }
     fn tick_block(&self, level: &mut dyn LevelWriteHost, event: &mut TickBlockEvent) -> Flow {
         events::tick_block(level, event)
+    }
+    /// Copper shingles and tiles weather (`machines/copper_weathering.rs`).
+    fn random_tick(&self, level: &mut dyn LevelWriteHost, event: &mut RandomTickEvent) -> Flow {
+        crate::machines::copper_weathering::random_tick(level, event)
     }
     fn block_signal(&self, level: &dyn LevelHost, event: &mut BlockSignalEvent) {
         events::block_signal(level, event)
@@ -97,10 +101,15 @@ impl BlockEntityPart for CreateEntity {
     /// A structure's controller ticks on the client so the local player can be collided with it; a rotating machine
     /// does so for its ambient sound (`KineticBlockEntity.tickAudio`).
     fn block_entity_client_ticks(&self, _host: &dyn ClientHost, event: &mut mod_api::BlockEntityClientTicksEvent<'_>) {
-        event.ticks |= crate::solid::is_controller(self.id) || create_kinetics::rules::soundscape::listens(self.id);
+        event.ticks |= crate::solid::is_controller(self.id)
+            || create_kinetics::rules::soundscape::listens(self.id)
+            || crate::machines::train_sounds::listens(self.id)
+            || crate::machines::burner::listens(self.id);
     }
     fn block_entity_client_tick(&self, host: &mut dyn ClientHost, event: &mut mod_api::BlockEntityClientTickEvent<'_>) {
         crate::machines::soundscape::observe(event);
+        crate::machines::train_sounds::observe(&*host, event);
+        crate::machines::burner::observe(host, event);
         crate::solid::client::observe(host, event)
     }
 }
@@ -120,14 +129,16 @@ impl ItemPart for CreateItem {
     fn use_item(&self, host: HostSide, event: &mut mod_api::UseItemEvent<'_>) -> Option<InteractionResult> {
         items::use_item(host, event)
     }
-    fn use_on(&self, host: HostSide, event: &mut mod_api::UseOnEvent<'_>) -> Option<InteractionResult> {
+    fn use_on(&self, mut host: HostSide, event: &mut mod_api::UseOnEvent<'_>) -> Option<InteractionResult> {
+        // The Press, Mixer, Spout and Deployer go two up over a depot, basin, ejector or flat belt.
+        if let Some(result) = crate::machines::assembly_operator::use_on(&mut host, event) {
+            return Some(result);
+        }
         items::use_on(host, event)
     }
     fn inventory_tick(&self, host: &mut dyn ServerHost, event: &mut mod_api::InventoryTickEvent<'_>) {
         items::inventory_tick(host, event)
     }
-    // Note: `get_equip_sound` / `GetEquipSoundEvent` is not yet in Tachyon's local `horizon-mod-api` (b537eaf1fc).
-    // Copper diving gear / backtank equip sound can be wired if that ItemPart hook is added later.
     fn item_bar(&self, host: &dyn ClientHost, event: &mut mod_api::ItemBarEvent<'_>) {
         items::item_bar(host, event)
     }

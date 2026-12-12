@@ -1,6 +1,7 @@
 {
   "values": [
     "create:analog_lever",
+    "create:cart_assembler",
     "create:pulse_repeater",
     "create:pulse_extender",
     "create:pulse_timer",

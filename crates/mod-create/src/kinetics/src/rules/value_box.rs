@@ -170,8 +170,6 @@ pub enum Slot {
     SpeedController,
     /// `ArmBlockEntity.SelectionModeValueBox`.
     Arm,
-    /// `MechanicalBearingBlockEntity` (`RotationMode`) & `WindmillBearingBlockEntity` (`RotationDirection`).
-    BearingMode,
     /// `FilteredDetectorFilterSlot(hasSlotAtBottom)`: the stockpile switch has one at the bottom, the smart
     /// observer doesn't.
     FilteredDetector { bottom: bool },
@@ -185,6 +183,8 @@ pub enum Slot {
     TrackObserver,
     /// `CenteredSideValueBoxTransform(allowed)`, with the plain default of (8, 8, 15.5).
     Centered(Sides),
+    /// `CartAssemblerBlockEntity.CartAssemblerValueBoxTransform`: the two sides across the rail, at (8, 7, 17.5).
+    CartAssembler,
 }
 
 /// `Sided.getSouthLocation` and `Sided.getLocalOffset`: the slot's place on the south face, turned to `side`.
@@ -256,6 +256,10 @@ impl Slot {
             // `BrassTunnelBlockEntity.isValidFaceForFilter`: the sides the tunnel has an opening on.
             Slot::BrassTunnelFilter => p.flag(&format!("fact:side_{}", side.name())),
             Slot::BrassTunnelMode => side == Dir::Up,
+            Slot::CartAssembler => {
+                let shape = p.text("shape").unwrap_or_default();
+                super::cart_assembler::mode_box_on_side(&shape, side)
+            }
             Slot::Saw | Slot::SmartPipe | Slot::Roller { .. } | Slot::TrackObserver => true,
             Slot::Deployer => {
                 let Some(facing) = p.dir("facing") else {
@@ -284,7 +288,6 @@ impl Slot {
                 p.axis("axis") != Some(side.axis())
             }
             Slot::Arm => is_horizontal(side),
-            Slot::BearingMode => p.dir("facing").is_some_and(|f| side.axis() != f.axis()),
             Slot::FilteredDetector { bottom } => {
                 let Some(facing) = p.dir("facing") else {
                     return false;
@@ -324,9 +327,7 @@ impl Slot {
             Slot::SmartChute => Some(rotate_centered(voxel_space(8.0, 11.0, 15.5), horizontal_angle(side), Axis::Y)),
             Slot::Funnel => funnel_offset(p, side),
             Slot::BrassTunnelFilter => Some(sided_offset(voxel_space(8.0, 13.0, 15.5), side)),
-            Slot::BrassTunnelMode | Slot::BearingMode | Slot::Centered(_) => {
-                Some(sided_offset(voxel_space(8.0, 8.0, 15.5), side))
-            }
+            Slot::BrassTunnelMode | Slot::Centered(_) => Some(sided_offset(voxel_space(8.0, 8.0, 15.5), side)),
             Slot::Saw => {
                 if p.dir("facing") != Some(Dir::Up) {
                     return None;
@@ -351,6 +352,8 @@ impl Slot {
                 Some([at[0] - n[0] / 16.0, at[1] - n[1] / 16.0, at[2] - n[2] / 16.0])
             }
             Slot::SpeedController => Some(sided_offset(voxel_space(8.0, 11.0, 15.5), side)),
+            // `getSouthLocation`: `voxelSpace(8, 7, 17.5)`, half a block out of the face.
+            Slot::CartAssembler => Some(sided_offset(voxel_space(8.0, 7.0, 17.5), side)),
             Slot::Arm => {
                 let y = if p.flag("ceiling") { 16.0 - 3.0 } else { 3.0 };
                 Some(rotate_centered(voxel_space(8.0, y, 15.5), horizontal_angle(side), Axis::Y))
@@ -814,6 +817,43 @@ mod tests {
         assert_eq!(turns.last(), Some(&(Axis::X, -22.5)));
     }
 
+    /// `FunnelFilterSlotPositioning` checked against every facing of a funnel, not one: the box sits 0.55 texel in front
+    /// of the middle of the block towards the funnel's open side (the base (8, 12.2, 8.55) is for south), 12.2 up, and a
+    /// belt funnel's retracted one 3 texels behind it (8, 13, 7.5 turned to the side looked at).
+    #[test]
+    fn a_funnel_box_is_turned_to_every_facing_as_create_does() {
+        for facing in [Dir::North, Dir::East, Dir::South, Dir::West] {
+            let name = facing.name();
+            let get = move |key: &str| match key {
+                "facing" => Some(name.to_owned()),
+                "shape" => Some("retracted".to_owned()),
+                _ => None,
+            };
+            let n = normal(facing);
+            let plain = props("create:brass_funnel", &get);
+            let at = Slot::Funnel.offset(&plain, facing).unwrap();
+            assert!((at[1] - 12.2 / 16.0).abs() < 1e-9, "{name}: {at:?}");
+            let along = (at[0] - 0.5) * n[0] + (at[2] - 0.5) * n[2];
+            assert!((along - 0.55 / 16.0).abs() < 1e-9, "{name}: {at:?}");
+            let across = (at[0] - 0.5) * n[2].abs() + (at[2] - 0.5) * n[0].abs();
+            assert!(across.abs() < 1e-9, "{name}: {at:?}");
+            // Only the open face has a box; the turn puts the box's face on it, tilted back 22.5 degrees.
+            for side in [Dir::North, Dir::East, Dir::South, Dir::West, Dir::Up, Dir::Down] {
+                assert_eq!(Slot::Funnel.exists(&plain, side), side == facing, "{name} {side:?}");
+            }
+            let turns = Slot::Funnel.rotations(&plain, facing);
+            assert_eq!(turns.first(), Some(&(Axis::Y, horizontal_angle(facing) + 180.0)));
+            assert_eq!(turns.last(), Some(&(Axis::X, -22.5)));
+            // A retracted brass belt funnel: 3 texels above the plain one's depth, no tilt.
+            let belt = props("create:brass_belt_funnel", &get);
+            let at = Slot::Funnel.offset(&belt, facing).unwrap();
+            assert!((at[1] - 13.0 / 16.0).abs() < 1e-9, "{name}: {at:?}");
+            let along = (at[0] - 0.5) * n[0] + (at[2] - 0.5) * n[2];
+            assert!((along - -0.5 / 16.0).abs() < 1e-9, "{name}: {at:?}");
+            assert_eq!(Slot::Funnel.rotations(&belt, facing).last(), Some(&(Axis::X, 0.0)));
+        }
+    }
+
     #[test]
     fn the_deployer_box_slides_back_from_the_hand() {
         let get = |key: &str| match key {
@@ -936,15 +976,56 @@ mod tests {
         assert!(down[1] < -0.999);
     }
 
+    /// `AllShapes.FUNNEL_WALL` facing north in blocks, as `tools/content/funnel.py` clamps it.
+    fn funnel_wall_north() -> Vec<[f64; 6]> {
+        let texels: [[f64; 6]; 7] = [
+            [2.0, 2.0, 14.0, 14.0, 14.0, 16.0],
+            [1.0, 8.0, 12.0, 15.0, 15.0, 14.0],
+            [0.0, 13.0, 7.0, 16.0, 15.0, 11.0],
+            [0.0, 9.0, 8.0, 16.0, 13.0, 12.0],
+            [0.0, 5.0, 9.0, 16.0, 9.0, 13.0],
+            [0.0, 1.0, 10.0, 16.0, 5.0, 14.0],
+            [0.0, 0.0, 11.0, 16.0, 1.0, 15.0],
+        ];
+        texels.iter().map(|b| b.map(|v| v / 16.0)).collect()
+    }
+
+    /// The same boxes turned clockwise (north to east) about the block's centre.
+    fn turn_east(boxes: &[[f64; 6]]) -> Vec<[f64; 6]> {
+        boxes
+            .iter()
+            .map(|b| {
+                let (ax, az, bx, bz) = (-(b[2] - 0.5), b[0] - 0.5, -(b[5] - 0.5), b[3] - 0.5);
+                [ax.min(bx) + 0.5, b[1], az.min(bz) + 0.5, ax.max(bx) + 0.5, b[4], az.max(bz) + 0.5]
+            })
+            .collect()
+    }
+
+    /// The Brass Funnel's filter box is under the crosshair for most aims at the open face, so the box
+    /// shows when the funnel is looked at (a play test saw none).
     #[test]
-    fn the_bearing_mode_slot_is_on_the_four_sides() {
-        let get = |key: &str| (key == "facing").then(|| "up".to_owned());
-        let p = props("create:mechanical_bearing", &get);
-        assert!(!Slot::BearingMode.side_active(&p, Dir::Up));
-        assert!(!Slot::BearingMode.side_active(&p, Dir::Down));
-        for side in [Dir::North, Dir::South, Dir::East, Dir::West] {
-            assert!(Slot::BearingMode.side_active(&p, side));
-            assert!(Slot::BearingMode.offset(&p, side).is_some());
+    fn a_brass_funnel_box_is_hit_by_a_ray_at_its_open_face() {
+        let get = |key: &str| match key {
+            "facing" => Some("east".to_owned()),
+            "extracting" => Some("true".to_owned()),
+            _ => None,
+        };
+        let p = props("create:brass_funnel", &get);
+        let boxes = turn_east(&funnel_wall_north());
+        let (mut seen, mut hovered) = (0, 0);
+        for iy in 1..20 {
+            for iz in 1..20 {
+                let (y, z) = (f64::from(iy) / 20.0, f64::from(iz) / 20.0);
+                let Some((local, side)) = ray_boxes(&boxes, [3.0, y, z], [-1.0, 0.0, 0.0], 6.0) else {
+                    continue;
+                };
+                seen += 1;
+                if side == Dir::East && Slot::Funnel.test_hit(&p, side, local) {
+                    hovered += 1;
+                }
+            }
         }
+        assert!(seen > 100, "the funnel is hit by {seen} aims");
+        assert!(hovered > 20, "the box is hovered by {hovered} of {seen} aims");
     }
 }

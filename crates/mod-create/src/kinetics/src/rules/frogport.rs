@@ -24,6 +24,55 @@ pub const ANIMATION_TICKS: i64 = 10;
 /// `lazyTick`'s period.
 pub const LAZY_PERIOD: i64 = 10;
 
+/// How long (ticks) a hand-opened port holds still for the one looking into it before it carries on whether the menu was
+/// closed or not (a player that left with the menu open): Create's menu shows the live inventory, here the view is a copy.
+pub const MENU_PAUSE_LIMIT: i64 = 6000;
+
+/// Whether a port opened at `opened` is held still at `now`.
+pub fn menu_pauses(opened: i64, now: i64) -> bool {
+    now - opened < MENU_PAUSE_LIMIT
+}
+
+/// `FrogportSounds.close`'s pitch: `1.25 + nextFloat * .25`.
+pub fn close_pitch(roll: f32) -> f32 {
+    1.25 + roll * 0.25
+}
+
+/// The hand-opened menu closes (`PackagePortMenu`: 18 `SlotItemHandler`s of the port's `SmartInventory`, which takes only
+/// packages). `snapshot` is what the view showed when it opened, `block` what the port holds now, `view` what the view held
+/// at the close. A slot the player changed takes the new package (anything else goes back to the player) unless the port's own
+/// slot changed meanwhile, which then wins. Answers the port's slots and what goes back to the player.
+pub fn settle_menu<B: Clone + PartialEq>(
+    snapshot: &[Option<B>],
+    block: &[Option<B>],
+    view: Vec<Option<B>>,
+    is_package: impl Fn(&B) -> bool,
+) -> (Vec<Option<B>>, Vec<B>) {
+    let at = |list: &[Option<B>], i: usize| list.get(i).cloned().flatten();
+    let mut slots = Vec::with_capacity(SLOTS);
+    let mut back = Vec::new();
+    for i in 0..SLOTS {
+        let (before, now, shown) = (at(snapshot, i), at(block, i), view.get(i).cloned().flatten());
+        if shown == before {
+            slots.push(now);
+        } else if now != before {
+            // The port changed under the view: its slot stays, the player's stack goes back.
+            slots.push(now);
+            back.extend(shown);
+        } else {
+            match shown {
+                Some(stack) if is_package(&stack) => slots.push(Some(stack)),
+                Some(stack) => {
+                    back.push(stack);
+                    slots.push(None);
+                }
+                None => slots.push(None),
+            }
+        }
+    }
+    (slots, back)
+}
+
 /// How often a Frogport with no chain point looks for one (this port's own: Create sets the point
 /// by a click when the player places the port, so a port placed any other way, by a command or a
 /// structure, or loaded without one, has none and would never work).
@@ -232,6 +281,39 @@ impl<B: Clone> Port<B> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_menu_keeps_packages_and_sends_anything_else_back() {
+        let snapshot = vec![Some("a"), None, None, Some("b")];
+        let block = snapshot.clone();
+        // The player swapped slot 0's package for a stick, put a package in slot 1 and took slot 3's.
+        let view = vec![Some("stick"), Some("pkg"), None, None];
+        let (slots, back) = super::settle_menu(&snapshot, &block, view, |s| s.starts_with('p') || s.len() == 1);
+        assert_eq!(slots.len(), super::SLOTS);
+        assert_eq!(slots[0], None);
+        assert_eq!(slots[1], Some("pkg"));
+        assert_eq!(slots[3], None);
+        assert_eq!(back, vec!["stick"]);
+    }
+
+    #[test]
+    fn a_slot_the_port_changed_meanwhile_wins() {
+        let snapshot = vec![Some("a"), Some("b")];
+        // The frog sent "a" away and caught "c" in slot 1 while the menu was open.
+        let block = vec![None, Some("c")];
+        let view = vec![Some("a"), Some("x")];
+        let (slots, back) = super::settle_menu(&snapshot, &block, view, |_| true);
+        assert_eq!(slots[0], None);
+        assert_eq!(slots[1], Some("c"));
+        assert_eq!(back, vec!["x"]);
+    }
+
+    #[test]
+    fn an_unopened_pause_runs_out() {
+        assert!(super::menu_pauses(100, 150));
+        assert!(!super::menu_pauses(100, 100 + super::MENU_PAUSE_LIMIT));
+        assert!((super::close_pitch(0.0) - 1.25).abs() < 1e-6 && (super::close_pitch(1.0) - 1.5).abs() < 1e-6);
+    }
+
     /// The in-game report: a Frogport placed by `setblock` never attached to the chain.
     #[test]
     fn a_port_without_a_chain_point_looks_for_one_now_and_then() {

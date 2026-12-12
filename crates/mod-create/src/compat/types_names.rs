@@ -45,6 +45,8 @@ pub use self::types::{
     NativeModelUvShift,
     NativePlayer,
     NativeSceneBlock,
+    NativeSceneClock,
+    NativeSceneEntity,
     NativeSceneView,
     NativeScreenKind,
     NativeScreenView,

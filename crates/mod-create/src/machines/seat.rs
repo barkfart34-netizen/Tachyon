@@ -47,7 +47,8 @@ use crate::machines::encased;
 use super::portable_interface_motion::Pose;
 use crate::util;
 
-const MARKER: &str = "minecraft:marker";
+/// What the rider sits on: see [`rules::SEAT_ENTITY`] (a `minecraft:marker` can't be ridden).
+const MARKER: &str = rules::SEAT_ENTITY;
 /// How often the riders are looked at, in ticks.
 const SWEEP: i64 = 5;
 
@@ -324,6 +325,9 @@ fn sit(host: &mut dyn Host, dimension: &str, request: &Request, now: i64) {
     let at = request.moving.map_or_else(|| rules::marker_position(request.pos), |(_, _, at)| at);
     let mut nbt = Compound::new();
     nbt.insert("Tags".into(), Tag::List(vec![Tag::String("create:seat".into())]));
+    for flag in rules::SEAT_ENTITY_FLAGS {
+        nbt.insert(flag.into(), Tag::Byte(1));
+    }
     let Some(id) = host.summon_with_uuid(dimension, MARKER, at, nbt, uuid) else {
         return;
     };

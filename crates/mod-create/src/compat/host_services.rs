@@ -42,13 +42,22 @@ impl Adapter<'_> {
 /// The new API issues a particle key at registration only; `register_particles` asks for the ones the glue uses.
 static PARTICLE_KEYS: LazyLock<Mutex<HashMap<&'static str, mod_api::ParticleKey>>> = LazyLock::new(Mutex::default);
 
-const PARTICLE_IDS: [(ParticleType, &str); 6] = [
+const PARTICLE_IDS: [(ParticleType, &str); 15] = [
     (ParticleType::LargeSmoke, "minecraft:large_smoke"),
     (ParticleType::HappyVillager, "minecraft:happy_villager"),
     (ParticleType::Dust, "minecraft:dust"),
     (ParticleType::Smoke, "minecraft:smoke"),
     (ParticleType::CampfireCosySmoke, "minecraft:campfire_cosy_smoke"),
     (ParticleType::CampfireSignalSmoke, "minecraft:campfire_signal_smoke"),
+    (ParticleType::Soul, "minecraft:soul"),
+    (ParticleType::Flame, "minecraft:flame"),
+    (ParticleType::Block, "minecraft:block"),
+    (ParticleType::Bubble, "minecraft:bubble"),
+    (ParticleType::BubblePop, "minecraft:bubble_pop"),
+    (ParticleType::SoulFireFlame, "minecraft:soul_fire_flame"),
+    (ParticleType::Poof, "minecraft:poof"),
+    (ParticleType::Spit, "minecraft:spit"),
+    (ParticleType::Lava, "minecraft:lava"),
 ];
 
 /// Called from `Hooks::register`.
@@ -61,11 +70,22 @@ pub fn register_particles(r: &mut dyn mod_api::Registrar) {
 
 pub(super) fn particle_new(options: &ParticleOptions) -> Option<mod_api::ParticleOptions> {
     let id = PARTICLE_IDS.iter().find(|(ty, _)| *ty == options.ty)?.1;
-    let key = *lock(&PARTICLE_KEYS).get(id)?;
+    let Some(key) = lock(&PARTICLE_KEYS).get(id).copied() else {
+        super::fx_stats::bump(&super::fx_stats::NO_KEY);
+        return None;
+    };
     Some(match options.ty {
         ParticleType::Dust => mod_api::ParticleOptions::dust(key, [options.color[0], options.color[1], options.color[2]], options.scale),
         _ => mod_api::ParticleOptions::simple(key),
     })
+}
+
+/// `ClientLevel.addParticle` of one plain particle of the glue's kind, for a client hook that holds a `ClientHost`.
+pub fn add_client_particle(host: &mut dyn mod_api::ClientHost, ty: ParticleType, at: [f64; 3], velocity: [f64; 3]) -> bool {
+    let Some(options) = particle_new(&ParticleOptions::simple(ty)) else { return false };
+    let added = host.add_particle(&options, at, velocity);
+    super::fx_stats::bump(if added { &super::fx_stats::CLIENT_TRUE } else { &super::fx_stats::CLIENT_FALSE });
+    added
 }
 
 pub(super) fn sound_source(index: usize) -> mod_api::SoundSource {

@@ -1,5 +1,5 @@
 {
   "template": "minecraft:iron_ingot",
   "max_stack_size": 64,
-  "block": "create:gearbox"
+  "place_block": "create:gearbox"
 }

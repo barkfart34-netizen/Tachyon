@@ -597,6 +597,19 @@ mod tests {
     }
 
     #[test]
+    fn a_piston_snapping_to_its_cell_on_stop_carries_the_rider_by_the_distance_it_snaps() {
+        // Play-test 2026-11-30: x 300.5 became 300.76. The piston stopped 0.26 short of cell 301 (anchor 300.74):
+        // `MechanicalPistonBlockEntity.tick` disassembles at once on speed 0, the blocks snap 0.26 and
+        // `moveCollidedEntitiesOnDisassembly` carries the rider the same 0.26 (this is Create's own behaviour).
+        let pose = StructurePose::translating([300.74, 7.0, 0.0], [300.74, 7.0, 0.0], [0.0; 3]);
+        let moved = moved_on_disassembly(&pose, false, [300.5, 8.0, 0.5]);
+        assert!(close(moved, [300.76, 8.0 + SIXTEENTH, 0.5], 1e-9), "{moved:?}");
+        // Not along the other axes, and not at all when it stopped on a cell.
+        let pose = StructurePose::translating([301.0, 7.0, 0.0], [301.0, 7.0, 0.0], [0.0; 3]);
+        assert!(close(moved_on_disassembly(&pose, false, [300.5, 8.0, 0.5]), [300.5, 8.0 + SIXTEENTH, 0.5], 1e-9));
+    }
+
+    #[test]
     fn the_angle_rounds_as_math_round_does() {
         let at = |deg: f32| Snap::new([0.0; 3], Some(Axis::Y), deg).angle;
         assert_eq!(at(30.0), 0);

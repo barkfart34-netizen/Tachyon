@@ -1,0 +1,232 @@
+jar_file,mod_id,name,version,class,tier,wave,horizon_status,classes,blocks,items,recipes,worldgen,license,notes
+Aoc_Core_1.21_v2.jar,aoc,All of Create Core,2,other,data,W1,carry-over,0,0,0,0,0,All Rights Reserved,"Aset/branding All of Create Core (0 kelas Java, carry-over lokal)"
+BHMenu-NeoForge-1.21-2.4.4.jar,bhmenu,BHMenu,2.4.4,other,none,W0,replaced,53,0,0,0,0,All Rights Reserved,Tombol iklan hosting BisectHosting di menu (tidak perlu)
+Clumps-neoforge-1.21.1-19.0.0.1.jar,clumps,Clumps,19.0.0.1,server-only,logic,W6,port,15,0,0,0,0,MIT,Menggabungkan orb XP berdekatan untuk mengurangi lag entity (15 kelas)
+ConfiguredDefaults-v21.1.3-1.21.1-NeoForge.jar,configureddefaults,Configured Defaults,21.1.3,other,none,W1,carry-over,6,0,0,0,0,MPL-2.0,Default opsi pack -> folded ke config profil pack
+Controlling-neoforge-1.21.1-19.0.7.jar,controlling,Controlling,19.0.7,client-ui,client,W6,port,37,0,0,0,0,MIT,Pencarian & filter konflik keybind di menu Controls (37 kelas)
+CrashAssistant-neoforge-1.20.6-1.21.4-1.11.12.jar,crash_assistant,Crash Assistant,1.11.12,other,none,W0,replaced,426,0,0,0,0,KostromDan's Modded Minecraft License (Version 1.1.3),Pelapor crash Java/NeoForge
+CraterLib-Neoforge-1.21-3.1.3.jar,craterlib,CraterLib,3.1.3,library,none,W0,replaced,638,0,0,0,0,MIT,Library HypherionSA (SimpleRPC)
+Create-Encased-1.21.1-1.10.1-fix1.jar,createcasing,Create Encased,1.10.1-fix1,content,machines,W4a,port,182,771,750,563,0,MIT,"Casing shaft/cog/gearbox/press/mixer varian lengkap (182 kelas, 771 blok)"
+CreateDragonsPlus-1.11.9.jar,create_dragons_plus,Create: Dragons Plus,1.11.9,content,machines,W4a,port,292,56,59,119,0,LGPL-3.0-or-later,"Library & utilitas fluida/oven/coloring untuk CEI & CIF (292 kelas, 56 blok)"
+CreateFastSchematicCannon-2.6.3-neoforge-1.21.1.jar,createfastschematiccannon,Create: Fast Schematic Cannon,2.6.3-neoforge,content,logic,W4a,port,6,0,0,0,0,MIT,Config percepatan Schematicannon (6 kelas)
+CutThrough-v21.1.0-1.21.1-NeoForge.jar,cutthrough,Cut Through,21.1.0,content,logic,W6,port,8,0,0,0,0,MPL-2.0,Pukulan senjata menembus rumput/tanaman tanpa terhalang (8 kelas)
+Design-n-Decor-1.21.1-2.2b.jar,dndecor,Design n' Decor,2.2b,content,logic,W4b,carry-over+logic,121,846,846,1109,0,MIT & ARR,846 blok dekorasi industri Create & 1109 resep (121 kelas)
+DnDesires-1.21.1-2.3a-BETA.jar,dndesires,Create: Dreams n' Desires,2.3a-BETA,content,machines,W4a,port,180,85,120,213,0,MIT & ARR,"Mesin/fan catalyst/kinetic tambahan Dreams n' Desires (180 kelas, 85 blok)"
+EasyAnvils-v21.1.0-1.21.1-NeoForge.jar,easyanvils,Easy Anvils,21.1.0,content,logic,W6,port,42,0,0,0,0,MPL-2.0,"Anvil menyimpan item, edit nametag & biaya repair lebih ramah (42 kelas)"
+EasyMagic-v21.1.4-1.21.1-NeoForge.jar,easymagic,Easy Magic,21.1.4,content,logic,W6,port,34,0,0,0,0,MPL-2.0,Enchanting table menyimpan item + tombol reroll (34 kelas)
+EpheroLib-1.21.1-NEO-FORGE-1.2.0.jar,epherolib,EpheroLib,1.2.0,library,none,W0,replaced,268,0,0,0,0,LGPL-3.0,Library utilitas
+EuphoriaPatcher-1.11.3-r5.10.1-neoforge.jar,euphoria_patcher,Euphoria Patcher,1.11.3-r5.10.1-neoforge,other,none,W0,replaced,681,0,0,0,0,MPL-2.0,Patcher shader Complementary (pakai shaderpack lokal)
+FarmersDelight-1.21.1-1.3.4.jar,farmersdelight,Farmer's Delight,1.3.4,content,machines,W5,port,246,132,187,333,24,MIT License,"132 blok, 187 item, 333 resep, panci masak, talenan, tanaman (246 kelas)"
+GnKinetics-1.21.1-1.0m.jar,gnkinetics,Gears n' Kinetics,1.0m,content,machines,W4a,port,97,33,31,42,0,All Rights Reserved,"Roda gigi & transmisi kinetik tambahan (97 kelas, 33 blok)"
+Highlighter-1.21-neoforge-1.1.11.jar,highlighter,Highlighter,1.1.11,client-ui,client,W6,port,8,0,0,0,0,CC BY-NC-ND 4.0,Penanda kilau item baru di slot inventori (8 kelas)
+Iceberg-1.21.1-neoforge-1.3.2.jar,iceberg,Iceberg,1.3.2,library,none,W0,replaced,78,0,0,0,0,CC BY-NC-ND 4.0,Library UI Grend
+ImmediatelyFast-NeoForge-1.6.15+1.21.1.jar,immediatelyfast,ImmediatelyFast,1.6.15+1.21.1,performance,none,W0,replaced,74,0,0,0,0,LGPL-3.0-or-later,Batching HUD/render bawaan renderer Horizon
+IrisAdditions-1.1.1-mc1.21.1-neoforge.jar,iris_additions,IrisAdditions,1.1.1+mc1.21.1-neoforge,other,none,W0,replaced,74,0,0,0,0,AGPL-3.0,Fitur tambahan shader -> horizon-shaders
+IrisSearch-1.8.4-neoforge.jar,iris_search,IrisSearch,1.8.4-neoforge,other,none,W0,replaced,36,0,0,0,0,LGPL-3.0,Pencarian opsi shader -> UI horizon-shaders
+Jade-1.21.1-NeoForge-15.10.6.jar,jade,Jade,15.10.6+neoforge,client-ui,client,W6,port,231,0,0,0,0,CC-BY-NC-SA-4.0,"HUD info blok/entity yang dibidik (WAILA/HWYLA, 231 kelas)"
+JadeAddons-1.21.1-NeoForge-6.1.2.jar,jadeaddons,Jade Addons,6.1.2+neoforge,integration,client,W6,port,30,0,0,0,0,ARR,Plugin Jade untuk Create & mod lain (30 kelas)
+JustEnoughProfessions-neoforge-1.21.1-4.0.5.jar,justenoughprofessions,Just Enough Professions (JEP),4.0.5,integration,client,W6,extend-recipes,12,0,0,0,0,MIT,Tab profesi villager di penampil resep
+JustEnoughResources-NeoForge-1.21.1-1.6.0.57.jar,jeresources,Just Enough Resources,1.6.0.57,integration,client,W6,extend-recipes,124,0,0,0,0,'Don't Be a Jerk' non-commercial care-free license,"Tab drop mob, ore worldgen & loot dungeon di penampil resep"
+MouseTweaks-neoforge-mc1.21-2.26.1.jar,mousetweaks,Mouse Tweaks,2.26.1,client-ui,client,W6,port,21,0,0,0,0,BSD-3-Clause,Geser/scroll cepat memindahkan item di inventori (21 kelas)
+Patchouli-1.21.1-93-NEOFORGE.jar,patchouli,Patchouli,1.21.1-93-NEOFORGE,content,client,W6,port,163,0,9,0,0,CC BY-NC-SA 3.0,"Pembaca buku panduan berbasis JSON (163 kelas, dipakai mod seperti Garnished)"
+Paxi-1.21.1-NeoForge-5.1.3.jar,paxi,Paxi,1.21.1-NeoForge-5.1.3,other,none,W1,carry-over,13,0,0,0,0,LGPLv3,Global datapacks/resourcepacks -> folded ke pipeline pack
+PickUpNotifier-v21.1.1-1.21.1-NeoForge.jar,pickupnotifier,Pick Up Notifier,21.1.1,client-ui,client,W6,port,23,0,0,0,0,MPL-2.0,Notifikasi HUD daftar item yang baru dipungut (23 kelas)
+Placebo-1.21.1-9.9.4.jar,placebo,Placebo,9.9.4,library,none,W0,replaced,101,0,0,0,0,MIT License,Library Shadows-of-Fire
+Quark-4.1-489.jar,quark,Quark,4.1-489,content,deep,W5,port,712,809,1000,1521,16,https://github.com/VazkiiMods/Quark/blob/master/LICENSE.md,"809 blok, 1000 item, 1521 resep, 16 worldgen & modul QoL modular (712 kelas)"
+ResourcePackOverrides-v21.1.0-1.21.1-NeoForge.jar,resourcepackoverrides,Resource Pack Overrides,21.1.0,other,none,W1,carry-over,17,0,0,0,0,MPL-2.0,Urutan resourcepack default -> profil pack
+Searchables-neoforge-1.21.1-1.0.2.jar,searchables,Searchables,1.0.2,library,none,W0,replaced,39,0,0,0,0,MIT,Library pencarian UI (Controlling)
+SimpleRPC-4.1.4.jar,simplerpc,Simple RPC,4.1.3+release.0,client-ui,none,W0,built-in,263,0,0,0,0,MIT,Discord Rich Presence -> sudah ada crate horizon-discord
+TerraBlender-neoforge-1.21.1-4.1.0.8.jar,terrablender,TerraBlender,4.1.0.8,library,none,W1,built-in,49,0,0,0,1,LGPLv3,Region bioma -> worldgen carry-over horizon-port-pack
+ToastControl-1.21.1-9.0.1.jar,toastcontrol,Toast Control,9.0.1,client-ui,client,W6,optional,4,0,0,0,0,MIT License,Filter notifikasi toast HUD
+TradingPost-v21.1.1-1.21.1-NeoForge.jar,tradingpost,Trading Post,21.1.1,content,machines,W5,port,31,1,1,1,0,MPL-2.0,Blok Trading Post untuk transaksi semua villager sekitar (31 kelas)
+VisualWorkbench-v21.1.2-1.21.1-NeoForge.jar,visualworkbench,Visual Workbench,21.1.2,client-ui,client,W6,port,21,0,0,0,0,MPL-2.0,Item tetap tertinggal dan dirender di atas Crafting Table (21 kelas)
+YungsApi-1.21.1-NeoForge-5.1.9.jar,yungsapi,YUNG's API,1.21.1-NeoForge-5.1.9,library,none,W1,built-in,157,0,0,0,0,LGPLv3,Processor struktur YUNG -> sudah ada yung.rs di horizon-port-pack
+Zeta-1.1-41.jar,zeta,Zeta,1.1-41,library,none,W0,replaced,400,0,0,0,0,https://github.com/VazkiiMods/Zeta/blob/master/LICENSE.md,Library modul Quark
+aeroclaims-0.9.5.jar,aeroclaims,Aeronautics Claims,0.9.5,server-only,logic,W3,port,82,1,1,1,0,MIT,Klaim proteksi kendaraan/kapal multiplayer (82 kelas)
+aerocopycats-1.1.1.jar,aerocopycats,aero_copycats,1.1.0,integration,logic,W3,port,2,0,0,0,0,All Rights Reserved,Kompatibilitas Copycats+ di sublevel kapal (2 kelas; ARR lokal)
+aeroworks-1.5.0.jar,aeroworks,Create: Aeroworks,1.5.0,content,machines,W3,port,157,8,42,52,0,"MIT (code), All Rights Reserved (assets)","Komponen pesawat/kendaraan Aeronautics (157 kelas, 8 blok, 42 item)"
+alltheleaks-1.1.16-1.21.1-neoforge.jar,alltheleaks,All The Leaks,1.1.16+1.21.1-neoforge,performance,none,W0,replaced,306,0,0,0,0,MIT,Perbaikan memory leak JVM/NeoForge
+amendments-1.21-2.3.4-neoforge.jar,amendments,Amendments,1.21-2.3.4,content,logic,W5,port,259,52,2,2,0,Supplementaries Team License v.1.6,"Peningkatan perilaku blok vanilla (cauldron, lentera, panah, 259 kelas)"
+appleskin-neoforge-mc1.21-3.0.9.jar,appleskin,AppleSkin,3.0.9+mc1.21,client-ui,client,W6,port,17,0,0,0,0,The Unlicense,"Indikator saturasi, exhaustion & pratinjau nilai makanan di HUD (17 kelas)"
+architectury-13.0.12-neoforge.jar,architectury,Architectury,13.0.12,library,none,W0,replaced,209,0,0,0,0,GNU LGPLv3,API multi-loader -> horizon-mod-api
+azimuth-1.4.10.jar,azimuth,Azimuth,1.4.10,library,none,W2,replaced,67,1,1,0,0,MIT,Library Ponder/Create kecil (1 blok/item)
+backpacked-neoforge-1.21.1-3.0.5.jar,backpacked,Backpacked,3.0.5,content,machines,W5,port,322,10,12,11,0,GNU Lesser General Public License v2.1,Tas punggung wearable + rak tas & tantangan unlock (322 kelas)
+balm-neoforge-1.21.1-21.0.67.jar,balm,Balm,21.0.67,library,none,W0,replaced,454,0,0,0,0,All Rights Reserved,Library utilitas BlayTheNinth
+bellsandwhistles-0.4.7-1.21.1.jar,bellsandwhistles,Create: Bells & Whistles,0.4.7-1.21.1,content,data,W4a,carry-over,12,38,38,53,0,GPL-3.0,"Dekorasi & pilot kereta Create (12 kelas, 38 blok)"
+better-compatability-checker-neoforge-21.1.8.jar,bcc,Better Compatibility Checker,21.1.8,other,none,W0,replaced,15,0,0,0,0,All Rights Reserved,Pengecek versi modpack NeoForge
+bits_n_bobs-2.3.5.jar,bits_n_bobs,Create Bits 'n' Bobs,2.3.5,content,machines,W4a,port,311,150,113,177,1,MIT,"Blok mekanik, lampu, dekorasi & utilitas Create (311 kelas, 150 blok)"
+bits_n_tracks-3.0.4.jar,bits_n_tracks,Create: Bits 'n' Tracks Community Edition,3.0.4,content,machines,W3,port,199,22,37,24,0,GPL-3.0-only,"Track & komponen rel/kendaraan Create+Aeronautics (199 kelas, 22 blok)"
+blueprint-1.21.1-8.2.0.jar,blueprint,Blueprint,8.2.0,library,none,W0,replaced,307,0,1,3,1,https://github.com/team-abnormals/blueprint/blob/main/LICENSE.txt,Library Team Abnormals
+boatiview-neoforge-0.0.6-1.21.1.jar,boatiview,Boat Item View,0.0.6,client-ui,client,W6,port,17,0,0,0,0,https://github.com/50ap5ud5/BoatItemView/blob/1.21.x-multiloader/LICENSE,Menampilkan item di tangan saat mendayung perahu (17 kelas)
+boatload-1.21.1-6.0.2.jar,boatload,Boatload,6.0.2,content,logic,W5,port,34,0,26,26,0,https://github.com/team-abnormals/boatload/blob/main/LICENSE.txt,"Perahu furnace/large boat & varian kayu (34 kelas, 26 item)"
+bookshelf-neoforge-1.21.1-21.1.81.jar,bookshelf,Bookshelf,21.1.81,library,none,W0,replaced,158,0,0,0,0,LGPL 2.1,Library Darkhax
+bwncr-neoforge-1.21.1-3.20.4.jar,bwncr,Bad Wither No Cookie Reloaded,3.20.4,client-ui,client,W6,optional,8,0,0,0,0,MIT,Matikan suara global Wither/Ender Dragon
+caelus-neoforge-7.0.1+1.21.1.jar,caelus,Caelus API,7.0.1+1.21.1,library,none,W0,replaced,21,0,0,0,0,LGPL-3.0-or-later,API atribut elytra -> mod API
+chat_heads-0.15.7-neoforge-1.21.jar,chat_heads,Chat Heads,0.15.7,client-ui,client,W6,port,42,0,0,0,0,MPL-2.0,Avatar kepala pemain di samping pesan chat (42 kelas)
+chunkactivitytracker-neoforge-1.0.1-1.21.1.jar,chunkactivitytracker,Chunk Activity Tracker,1.0.1,performance,none,W0,replaced,6,0,0,0,0,Tonis MMC License,Diagnostik aktivitas chunk
+clientcrafting-1.21-2.1.jar,clientcrafting,clientcrafting mod,2.1,performance,none,W0,replaced,3,0,0,0,0,ARR,Sinkronisasi crafting klien bawaan Horizon
+climbable_ropes-2.2.3.jar,climbable_ropes,Climbable Ropes for Create Aeronautics,2.2.3,content,logic,W3,port,33,0,0,0,0,MIT,Tali kapal Aeronautics bisa dipanjat (33 kelas)
+cloth-config-15.0.140-neoforge.jar,cloth_config,Cloth Config v15 API,15.0.140,library,none,W0,replaced,332,0,0,0,0,GNU LGPLv3,UI konfigurasi -> sistem config Horizon
+cmpackagecouriers-neoforge-2.3.1.jar,cmpackagecouriers,Create More: Package Couriers,2.3.1,content,machines,W4a,port,53,0,10,8,0,Lambda License,Kurir pengantar paket Create (53 kelas)
+coastersengineered-1.21.1-1.1.1.jar,coastersengineered,Coasters: Engineered,1.1.1,content,machines,W3,port,83,4,5,5,0,MIT,"Ekstensi Create untuk Coasters Simulated (83 kelas, 4 blok)"
+collective-1.21.1-8.88.jar,collective,Collective,8.88,library,none,W0,replaced,686,0,0,0,0,All Rights Reserved,Library Serilum
+colorwheel-neoforge-1.3.2-mc1.21.1.jar,colorwheel,Colorwheel,1.3.2+mc1.21.1,other,none,W0,replaced,165,0,0,0,0,LGPLv3,Compat Flywheel+Iris tidak diperlukan di Horizon
+colorwheel_patcher-neoforge-1.0.5+mc1.21.1.jar,colorwheel_patcher,Colorwheel Patcher,1.0.5+mc1.21.1,other,none,W0,replaced,8,0,0,0,0,ARR,Patcher Colorwheel tidak diperlukan
+configurable-3.5.3+1.21.1-neoforge.jar,configurable,Configurable,3.5.3,library,none,W0,replaced,50,0,0,0,0,MIT,Library config
+connectivity-1.21.1-7.7.jar,connectivity,Connectivity Mod,7.7,performance,none,W0,replaced,60,0,0,0,0,ARR,Perbaikan koneksi/timeout Netty Java
+connector-2.0.0-beta.17+1.21.1-full.jar,connector,connector-2.0.0-beta.17+1.21.1-full,2.0.0-beta.17+1.21.1,library,none,W0,replaced,856,0,0,0,0,Unknown (bundled),Sinytra Connector (bridge Fabric->NeoForge)
+continuity-3.0.0+1.21.neoforge.jar,continuity,Continuity,3.0.0+1.21.neoforge,client-ui,client,W6,partial,102,0,0,0,0,LGPL-3.0-only,Connected Textures (CTM) -> horizon-optifine / renderer
+coppersplashing_1.21.1_v1.jar,create_copper_splashing,Copper Splashing Recipes,1,content,data,W1,carry-over,0,0,0,33,0,All Rights Reserved,33 resep washing tembaga murni JSON (0 kelas)
+copycats-3.0.11-mc.1.21.1-neoforge.jar,copycats,Create: Copycats+,3.0.11+mc.1.21.1-neoforge,content,machines,W4a,port,291,46,45,68,0,All Rights Reserved,"Blok Copycats+ berbagai bentuk & multi-material (291 kelas, 46 blok; ARR lokal)"
+coroutil-neoforge-1.21.0-1.3.9.jar,coroutil,CoroUtil,1.21.0-1.3.9,library,none,W0,replaced,36,0,0,0,0,All Rights Reserved,Library Corosus
+corpse-neoforge-1.21.1-1.1.22.jar,corpse,Corpse,1.21.1-1.1.22,content,machines,W5,port,101,0,0,0,0,All rights reserved,Mayat penyimpan inventori saat mati + GUI riwayat (101 kelas)
+create-1.21.1-6.0.10.jar,create,Create,6.0.10,content,deep,W2,in-progress,2017,643,775,1884,73,Read attached LICENSE.md,Create 6.0.10: sudah ada crate mod-create (selesaikan Wave 2+ sisa)
+create-aeronautics-bundled-1.21.1-1.3.3.jar,aeronautics_bundled,Create Aeronautics,1.3.3,content,deep,W2,in-progress,905,141,164,141,8,Read attached LICENSE.md,Create Aeronautics 1.3.3 (Tachyon di 1.3.2 Tahap 3 selesai; bump ke 1.3.3 + Tahap 4)
+create-central-kitchen-2.6.2b.jar,create_central_kitchen,Create: Central Kitchen,2.6.2b,integration,machines,W4a,port,177,0,0,0,0,LGPL-3.0-or-later,Integrasi otomasi memasak Create + Farmer's Delight (177 kelas)
+create-confectionery1.21.1_v1.1.3b.jar,create_confectionery,Create Confectionery,1.1.3.,content,logic,W4b,port,129,27,82,119,0,Academic Free License v3.0,"Cokelat, permen & resep fluida manis (129 kelas, 27 blok)"
+create-enchantment-industry-2.4.2.jar,create_enchantment_industry,Create: Enchantment Industry,2.4.2,content,machines,W4a,port,307,19,30,43,0,LGPL-3.0-or-later,"Printer enchant, disenchant, XP cair & hyper-enchant (307 kelas, 19 blok)"
+create-integrated-farming-1.4.4.jar,create_integrated_farming,Create: Integrated Farming,1.4.4,content,machines,W4a,port,287,21,21,6,0,LGPL-3.0-or-later,"Otomasi pertanian/ternak Create + Farmer's Delight (287 kelas, 21 blok)"
+create-new-age-1.2.0+neoforge-mc1.21.1.jar,create_new_age,Create: New Age,1.2.0+mc1.21.1,content,machines,W4a,port,148,36,54,55,4,BSD-3-Clause,"Magnet, generator, reaktor nuklir & energi listrik Create (148 kelas, 36 blok)"
+create-stockmarket-1.1.1+mc1.21.1.jar,stockmarket,Create: Stock Market,1.1.1,content,machines,W4a,port,64,1,2,2,0,MPL 2.0,Pasar saham & ticker logistik Create (64 kelas)
+create-stuff-additions_neoforge-1.21.1_v2.1.5a.jar,create_sa,Create Stuff 'N Additions,2.1.5.a,content,machines,W4a,port,149,2,83,92,0,Academic Free License v3.0,"Jetpack uap, grappling hook, perkakas/armor Create (149 kelas, 83 item)"
+create_aeronautics_throwable_rope_connector-0.5.1.jar,create_aeronautics_throwable_rope_connector,Create Aeronautics: Throwable Rope Connector,0.5.1,content,logic,W3,port,33,1,5,3,0,All Rights Reserved,"Lempar tali tambat ke kapal (33 kelas, 5 item; ARR lokal)"
+create_aeronautics_toolgun-0.3.9.jar,create_aeronautics_toolgun,Create Aeronautics: Toolgun,0.3.9,content,deep,W3,port,344,1,35,3,0,CC-BY-NC-4.0,"Toolgun pembangun/pengedit kendaraan & constraint (344 kelas, 35 item; lisensi CC-BY-NC lokal)"
+create_aeronautics_transmission_linkage-0.2.9.jar,aeronautics_utility_objects,Create Aeronautics: Transmission & Linkage,0.2.9,content,machines,W3,port,100,8,13,10,0,CC-BY-NC-4.0,"Transmisi & linkage lintas-sublevel (100 kelas, 8 blok; CC-BY-NC lokal)"
+create_aquatic_ambitions-1.21.1-2.0.4.jar,create_aquatic_ambitions,Create Aquatic Ambitions,2.0.4,content,logic,W4b,port,60,3,10,96,0,MIT,"Konduit mekanik & resep bawah air (60 kelas, 96 resep)"
+create_bb-1.0.8-1.21.1.jar,create_bb,Create: Blocks & Bogies,1.0.8,content,machines,W4a,port,189,31,0,0,0,MIT,"Variasi bogie kereta Create (189 kelas, 31 blok)"
+create_blaze_burner_fuels-1.0.3-neoforge-1.21.1.jar,create_blaze_burner_fuels,Create: Blaze Burner Fuels,1.0.3,content,logic,W4a,port,31,6,23,44,0,All Rights Reserved,"Bahan bakar tambahan untuk Blaze Burner (31 kelas, 23 item)"
+create_chocolate_fountain-1.21.1-1.1.0.jar,create_chocolate_fountain,Create Chocolate Fountain,1.21.1-1.1.0,content,machines,W4b,port,18,1,1,1,0,MIT,Blok air mancur cokelat (18 kelas)
+create_connected-1.3.4-mc1.21.1.jar,create_connected,Create: Connected,1.3.4-mc1.21.1,content,machines,W4a,port,315,109,106,276,0,GNU Affero General Public License v3.0,"Gearbox 6-sisi, freewheel, brake, fluid vessel, item silo (315 kelas, 109 blok)"
+create_deep_dark-3.0.2-neoforge-1.21.1.jar,create_deep_dark,Create: Deep Dark,3.0.2,content,logic,W4a,port,27,2,12,18,0,All Rights Reserved,Pengolahan sculk & perlengkapan Deep Dark Create (27 kelas)
+create_factory-0.7b-1.21.1.jar,create_factory,Create: Factory,0.7b-1.21.1,content,data,W4b,carry-over,19,20,50,82,0,MIT License,20 blok & 50 item manufaktur pabrik (19 kelas)
+create_fantasizing-1.21.1-1.2.1-hotfix.jar,create_fantasizing,Create: Fantasizing Again,1.2.1-hotfix,content,machines,W4a,port,168,24,47,68,0,MIT,"Blok/mesin fantasi tambahan Create (168 kelas, 24 blok)"
+create_generators-1.2.5-neoforge-1.21.1.jar,create_generators,Create: Generators,1.2.5,content,data,W1,carry-over,1,0,0,9,0,All Rights Reserved,9 resep generator cobble/batu (1 kelas)
+create_hypertube-0.6.1-NEOFORGE.jar,create_hypertube,Create Hypertube,0.6.1,content,deep,W4a,port,121,6,8,7,0,Apache License 2.0,"Tabung transportasi cepat pemain/item (121 kelas, 6 blok)"
+create_kart-3.1.0-neoforge-1.21.1.jar,create_kart,Create Kart,3.1.0,content,deep,W4a,port,82,12,39,44,0,MIT,"Kendaraan go-kart bermotor Create (82 kelas, 12 blok)"
+create_mob_spawners-1.1.0.jar,create_mob_spawners,Create: Mob Spawners,1.1.0,content,machines,W4a,port,44,1,5,11,0,ARR,Spawner mekanik bertenaga kinetik (44 kelas)
+create_mobile_packages-1.21.1-0.7.8.jar,create_mobile_packages,Create: Mobile Packages,0.7.8,content,machines,W4a,port,114,2,4,6,0,MIT License,"Drone & permintaan paket logistik portabel (114 kelas, 2 blok)"
+create_optical-0.4.2.jar,create_optical,Create Optical Mod,0.4.2,content,machines,W4a,port,93,13,27,23,0,MIT,"Laser optik, cermin, fokus & sensor cahaya (93 kelas, 13 blok)"
+create_pattern_schematics-2.0.10.jar,create_pattern_schematics,Create: Pattern Schematics,2.0.10,content,logic,W4a,port,53,0,3,4,0,All Rights Reserved,Skematik berulang/pola untuk Schematicannon (53 kelas)
+create_submarine-3.4.8.jar,"create_submarine,create_abyss,create_high_seas","Create Deep Seas,The Abyss,Create High Seas","3.4.8,1.0.0,0.1.2",content,deep,W3,port,481,50,70,48,5,All Rights Reserved,"Create Deep Seas + The Abyss + High Seas: kapal selam, ballast, bioma laut dalam (481 kelas, 50 blok)"
+create_things_and_misc-4.1.1-neoforge-1.21.1.jar,create_things_and_misc,create: things and misc,4.1.1,content,machines,W4a,port,190,65,95,157,0,Creative Commons Attribution-NoDerivatives 4.0 International,"Meriam slime, radar, stasiun kecil & utilitas (190 kelas, 65 blok; CC-BY-ND lokal)"
+create_train_parts-0.6.1-1.21.1-6.0.10-281.jar,create_train_parts,Create Train Parts,0.6.1,content,machines,W4a,port,98,21,22,21,0,MIT License,"Pintu/tangga/jendela kereta bergerak (98 kelas, 21 blok)"
+create_tweaked_controllers-1.21.1-1.2.7.jar,create_tweaked_controllers,Create Tweaked Controllers,1.21.1-1.2.7,content,machines,W4a,port,71,1,21,1,0,MIT,Linked Controller dengan input analog/gamepad (71 kelas)
+create_vibrant_vaults-0.3.2.jar,create_vibrant_vaults,Create: Vibrant Vaults,0.3.2,content,machines,W4b,port,52,165,165,459,0,MIT,"165 varian Item Vault berwarna & vertikal (52 kelas, 459 resep)"
+create_winery-2.0.3-neoforge-1.21.1.jar,create_winery,Create: Winery,2.0.3,content,machines,W4b,port,83,13,30,28,2,All Rights Reserved,"Fermentasi anggur & minuman Create (83 kelas, 13 blok)"
+create_wrapped-1.0.3-neoforge-1.21.1.jar,create_wrapped,Create: Wrapped,1.0.3,content,logic,W4b,port,65,1,18,20,0,All Rights Reserved,Pengemasan makanan/hadiah Create (65 kelas)
+createaddition-1.7.2.jar,createaddition,Create Crafts & Additions,1.7.2,content,machines,W4a,port,230,25,48,154,0,MIT,"Alternator, motor listrik, rolling mill, kabel FE (230 kelas, 25 blok)"
+createaeronauticscurios-neoforge-1.21.1-2.3.jar,aeronautics_curios_compat,Create Aeronautics Curios Compat,2.0,integration,logic,W3,port,17,0,0,0,0,All rights reserved,Integrasi slot Curios untuk perlengkapan Aeronautics (17 kelas)
+createbetterfps-1.21.1-1.1.5.jar,createbetterfps,CreateBetterFps,1.1.5,performance,none,W0,replaced,11,0,0,0,0,MIT,Optimasi render kinetic bawaan mod-create
+createcafe-1.4.3.jar,createcafe,Create Cafe,1.4.3,content,logic,W4b,carry-over+logic,24,61,138,196,0,GLP 2.0,"Minuman boba/teh, 61 blok & 138 item (24 kelas)"
+createdieselgenerators-1.21.1-1.3.16.jar,createdieselgenerators,Create Diesel Generators,1.21.1-1.3.16,content,machines,W4a,port,200,65,114,137,0,MIT,"Minyak mentah, distilasi, mesin diesel & pumpjack (200 kelas, 65 blok)"
+createfactorycontroller-1.2.4-neoforge-1.21.1.jar,createfactorycontroller,Create: Factory Controller,1.2.4-neoforge-1.21.1,content,machines,W4a,port,209,1,7,4,0,MIT,"Kontroler logistik pabrik jarak jauh (209 kelas, 1 blok)"
+createfood-neoforge-1.21.1-3.0.0.jar,createfood,Create: Food,3.0.0,content,logic,W4b,carry-over+logic,225,1888,2677,6026,0,GPL-3.0,"1888 blok, 2677 item, 6026 resep makanan Create (225 kelas)"
+createframed-1.21.1-1.8.2.jar,createframed,Create: Framed,1.8.2,content,data,W4b,carry-over,31,569,639,745,0,MIT,569 blok kaca berbingkai & 745 resep (31 kelas)
+creategarnished-0.1.7.4+1.21.1-neoforged.jar,creategarnished,Create: Garnished,0.1.7.4,content,logic,W4b,port,115,70,140,176,28,MIT,"Kacang, bahan makanan, blok & 28 worldgen (115 kelas, 70 blok)"
+createmechanicalconfection-0.3.0.jar,createmechanicalconfection,Create:Mechanical Confection,0.3.0,content,logic,W4b,port,44,12,20,21,0,MIT,"Ekstensi makanan manis mekanik (44 kelas, 12 blok)"
+createmetalwork-neoforge-1.21.1-3.0.0.jar,createmetalwork,Create: Metalwork,3.0.0,content,logic,W4b,carry-over+logic,81,53,124,1562,0,GPL-3.0,"1562 resep pengolahan logam & lempeng (81 kelas, 53 blok)"
+createornithopterglider-1.2.1-1.21.1.jar,createornithopterglider,Create: Ornithopter Glider,1.2.1-1.21.1,content,logic,W4a,port,29,0,35,37,0,MIT,"Glider sayap ornithopter bertenaga Create (29 kelas, 35 item)"
+createoxidized-neoforge-1.21.1-1.0.0.jar,createoxidized,Create: Oxidized,1.0.0,content,logic,W4a,port,24,0,0,0,0,MIT,Oksidasi tembaga mekanik/resep Create (24 kelas)
+createprism-1.2.4.jar,createprism,Create: Prismatic Shine,1.2.4,content,data,W4b,carry-over+logic,30,51,48,23,0,MIT,51 blok dekorasi prismatik/lampu (30 kelas)
+createpropulsion-2.1.jar,createpropulsion,Create Propulsion: Simulated,2.1,content,deep,W3,port,330,48,75,65,8,Source code: GPL-3.0-or-later; Assets: CC-BY-NC-SA-4.0 with additional permission (see LICENSE),"Thruster, roket, magnet, wing/propulsi di atas fisika 6-DOF (330 kelas, 48 blok)"
+createrailwaysnavigator-0.10.1-beta-mc1.21.1-neoforge.jar,createrailwaysnavigator,Create Railways Navigator,0.10.1-beta,content,machines,W4a,port,547,10,10,10,0,GNU Lesser General Public License v3.0,"Jadwal kereta, papan display & navigasi stasiun (547 kelas, 10 blok)"
+createschematicchecker-3.30.63-6.0-neoforge-1.21.1.jar,createschematicchecker,Create:Schematic Checker,3.30.63-6.0,client-ui,client,W4a,port,79,0,0,0,0,GNU LGPL 3.0,Pengecek bahan/masalah skematik Create (79 kelas)
+createsprings-1.2.1-neoforge.jar,createsprings,Create Springs,1.2.1-neoforge,content,deep,W3,port,221,19,73,79,1,MIT,"Pegas mekanik & energi pegas pada kendaraan/Create (221 kelas, 19 blok)"
+createtransmission-1.2.2+neoforge-create6-1.21.1.jar,createtransmission,Create: Transmission,1.2.2+neoforge-create6-1.21.1,content,machines,W4a,port,29,3,1,2,0,MIT,"Transmisi multi-rasio Create (29 kelas, 3 blok)"
+cupboard-1.21.1-4.2.jar,cupboard,Cupboard mod,4.2,library,none,W0,replaced,18,0,0,0,0,ARR,Library Someaddon
+curios-neoforge-9.6.1-1.21.1.jar,curios,Curios API,9.6.1+1.21.1,library,none,W2,needed-api,121,0,0,0,0,LGPL-3.0-or-later,Slot aksesori -> perlu API accessory slots di Horizon/TCE
+despawntweaks-neoforge-1.0.0-1.21.1.jar,despawntweaks,Despawn Tweaks,1.0.0,server-only,logic,W6,port,7,0,0,0,0,LGPL,Atur durasi despawn item
+dragonlib-3.0.29+mc1.21.1-neoforge.jar,dragonlib,DragonLib,3.0.29,library,none,W0,replaced,309,1,1,0,0,GNU Lesser General Public License v3.0,Library UI MrJulsen (Create Railways Navigator)
+drippyloadingscreen_neoforge_3.1.5_MC_1.21.1.jar,drippyloadingscreen,Drippy Loading Screen,3.1.5,other,none,W0,replaced,41,0,0,0,0,DSMSLv3.1 (DON'T SNATCH MA STUFF LICENSE v3.1),Layar loading -> digantikan layar loading Tachyon
+drivebysable-r2.1.0.jar,drivebysable,Drive-By-Sable,2.1.0,content,machines,W3,port,264,11,19,17,0,MIT,"Kontrol kabel/nirkabel untuk sublevel kendaraan (264 kelas, 11 blok)"
+e4mc-neoforge-6.2.3.jar,e4mc,e4mc,6.2.3,other,none,W0,built-in,151,0,0,0,0,MIT,Expose LAN ke internet -> sudah ada crate horizon-friends
+electroenergetics-1.21.1-1.1.4.jar,electroenergetics,Create Electro Energetics,1.21.1-1.1.4,content,deep,W4a,port,477,96,125,134,0,MIT,"Simulasi kabel listrik & komponen elektro Create (477 kelas, 96 blok)"
+enchdesc-neoforge-1.21.1-21.1.11.jar,enchdesc,EnchantmentDescriptions,21.1.11,client-ui,client,W6,port,7,0,0,0,0,LGPL 2.1,Tooltip deskripsi untuk setiap enchantment (7 kelas)
+entity_model_features-3.3.15-1.21-neoforge.jar,entity_model_features,Entity Model Features,3.3.15,client-ui,client,W6,partial,164,0,0,0,0,LGPL-3.0,CEM/OPTIFINE -> perluas horizon-optifine
+entity_texture_features-7.2.8-1.21-neoforge.jar,entity_texture_features,Entity Texture Features,7.2.8,client-ui,client,W6,partial,195,0,0,0,0,LGPL-3.0,Random/emissive entity textures -> horizon-optifine
+entityculling-neoforge-1.12.2-mc1.21.1.jar,entityculling,EntityCulling,1.12.2,performance,none,W0,replaced,44,0,0,0,0,tr7zw Protective License,Occlusion/culling bawaan renderer Horizon
+escalated-1.3.2-mc.1.21.1.jar,escalated,Create: Escalated,1.3.2,content,machines,W4a,port,64,20,2,2,0,MIT,"Eskalator & walkway mekanik Create (64 kelas, 20 blok)"
+extra_create_recipes_1.21.1_v1.jar,extra_create_recipes,Extra Create Recipes,1,content,data,W1,carry-over,0,0,0,2,0,All Rights Reserved,2 resep Create murni JSON (0 kelas)
+fancymenu_neoforge_3.11.0_MC_1.21.1.jar,fancymenu,FancyMenu,3.11.0,other,none,W0,replaced,1835,0,0,0,0,DSMSLv3.1 (DON'T SNATCH MA STUFF LICENSE v3.1),Menu utama kustom -> digantikan UI/tema Tachyon
+ferritecore-7.0.3-neoforge.jar,ferritecore,Ferrite Core,7.0.3,performance,none,W0,replaced,62,0,0,0,0,MIT,Representasi BlockState Rust Horizon hemat RAM
+fluidlogistics-1.3.3-mc1.21.1.jar,fluidlogistics,Create FluidLogistics ,1.3.3,content,machines,W4a,port,498,24,55,57,0,BSD-3-Clause,"Logistik paket fluida untuk Create 6 (498 kelas, 24 blok)"
+forgified-fabric-api-0.116.15+2.3.6+1.21.1.jar,"fabric_api,forgified_fabric_api","Forgified Fabric API,Forgified Fabric API (dummy)","0.116.15+2.3.6+1.21.1,0.116.15+2.3.6+1.21.1",library,none,W0,replaced,0,0,0,0,0,Apache-2.0,Bridge Fabric API di NeoForge
+framework-neoforge-1.21.1-0.13.11.jar,framework,Framework,0.13.11,library,none,W0,replaced,138,0,0,0,0,LGPLv2.1,Library MrCrayfish (Backpacked)
+frostworks-1.1.0-neoforge-1.21.1.jar,frostworks,Create: Frostworks,1.1.0,content,machines,W4a,port,187,33,39,52,3,All Rights Reserved,"Pendingin, es & termal Create (187 kelas, 33 blok)"
+ftb-filter-system-neoforge-21.1.5.jar,ftbfiltersystem,FTB Filter System,21.1.5,library,none,W1,needed-api,78,0,1,1,0,All Rights Reserved,Filter item untuk task FTB Quests -> horizon-quests
+ftb-library-neoforge-2101.1.40.jar,ftblibrary,FTB Library,2101.1.40,library,none,W0,replaced,283,0,2,0,0,All Rights Reserved,Library UI FTB -> horizon-quests
+ftb-quests-neoforge-2101.1.39.jar,ftbquests,FTB Quests,2101.1.39,content,machines,W1,built-in-import,350,10,14,7,0,All Rights Reserved,Import 33 chapter + 3 reward tables SNBT ke crate horizon-quests
+ftb-teams-neoforge-2101.1.12.jar,ftbteams,FTB Teams,2101.1.12,library,none,W1,built-in,93,0,0,0,0,All Rights Reserved,Tim quest -> sudah ada hq_teams di horizon-quests
+ftb-xmod-compat-neoforge-21.1.14.jar,ftbxmodcompat,FTB XMod Compat,21.1.14,integration,none,W1,replaced,83,0,0,0,0,All Rights Reserved,Compat FTB Quests <-> JEI/KubeJS
+gadgets-and-gizmos-bundled-2.1.3.jar,createthrusters_bundled,Create Gadgets & Gizmos Bundled,2.1.3,content,deep,W3,port,2857,66,135,117,0,Read attached LICENSE.md,"Bundel createthrusters + gadgetsngizmos (2857 kelas, 66 blok, 135 item)"
+gallery-1.21.1-2.0.1.jar,gallery,Gallery,2.0.1,content,data,W1,carry-over,11,0,50,0,0,https://github.com/team-abnormals/gallery/blob/main/LICENSE.txt,50 lukisan (painting variants) & item (11 kelas)
+geckolib-neoforge-1.21.1-4.9.6.jar,geckolib,GeckoLib 4,4.9.6,library,none,W2,needed-api,197,0,0,0,0,MIT,Format animasi keyframe -> perlu loader animasi di Horizon/TCE
+gpumemleakfix-1.21-1.8.jar,gpumemleakfix,Gpu memory leak fix,1.8,performance,none,W0,replaced,4,0,0,0,0,ARR,Perbaikan leak GPU JVM
+handcrafted-neoforge-1.21.1-4.0.3.jar,handcrafted,Handcrafted,4.0.3,content,logic,W5,carry-over+logic,71,267,285,317,0,Terrarium Licence,267 blok furnitur & 317 resep (71 kelas)
+i_architecture-0.1.1b.jar,i_architecture,Create: Industrialized Architecture,0.1.1b,content,data,W4b,carry-over,35,164,174,255,0,MIT,Create: Industrialized Architecture 164 blok & 255 resep (35 kelas)
+idas-1.14.0-1.21.1-neoforge.jar,idas,Integrated Dungeons and Structures,1.14.0+1.21.1-neoforge,content,data,W1,carry-over,20,0,3,1,591,All rights reserved,Integrated Dungeons & Structures: 591 file worldgen/struktur (20 kelas)
+immersive_aircraft-neoforge-1.7.0+1.21.1.jar,immersive_aircraft,Immersive Aircraft,1.7.0+1.21.1,content,deep,W5,port,189,0,27,27,0,GPL-3.0-only,"Pesawat/balon ringan entity-based (189 kelas, 27 item)"
+integrated_api-neoforge-1.21.1-1.10.0.jar,integrated_api,Integrated API,1.10.0,library,none,W1,carry-over,173,0,0,0,0,All rights reserved,Processor & struktur API untuk IDAS/Villages/Stronghold
+integrated_stronghold-1.2.0-1.21.1-neoforge.jar,integrated_stronghold,Integrated Stronghold,1.2.0+1.21.1-neoforge,content,data,W1,carry-over,9,0,3,1,126,All rights reserved,126 file worldgen Stronghold (9 kelas)
+integrated_villages-1.4.0-1.21.1-neoforge.jar,integrated_villages,Integrated Villages,1.4.0+1.21.1-neoforge,content,data,W1,carry-over,11,0,0,0,1247,All rights reserved,1247 file worldgen Villages (11 kelas)
+iris-neoforge-1.8.14-beta.1+mc1.21.1.jar,iris,Iris,1.8.14-beta.1+mc1.21.1,other,none,W0,replaced,705,0,0,0,0,LGPL-3.0-only,Digantikan crate horizon-shaders
+jei-1.21.1-neoforge-19.64.0.455.jar,jei,Just Enough Items,19.64.0.455,client-ui,client,W6,built-in-extend,941,0,0,0,0,The MIT License (MIT),Perluas mod Recipes bawaan Horizon dengan tab kategori resep Create/addon
+justenoughbreeding-neoforge-1.21.1-3.3.1.jar,justenoughbreeding,Just Enough Breeding,3.3.1,integration,client,W6,extend-recipes,58,0,0,1111,0,The MIT License (MIT),Tab pembiakan hewan (1111 data) di penampil resep
+konkrete_neoforge_1.9.9_MC_1.21.jar,konkrete,Konkrete,1.9.9,library,none,W0,replaced,237,0,0,0,0,Apache-2.0,Library FancyMenu
+kotlinforforge-5.13.0-all.jar,kotlinforforge,kotlinforforge-5.13.0-all,5.13.0-all,library,none,W0,replaced,0,0,0,0,0,Unknown (bundled),Runtime Kotlin di JVM
+leaky-1.21-3.8.jar,leaky,leaky mod,3.8,performance,none,W0,replaced,16,0,0,0,0,ARR,Diagnostik leak JVM
+lithium-neoforge-0.15.4+mc1.21.1.jar,lithium,Lithium,0.15.4+mc1.21.1,performance,none,W0,replaced,523,0,0,0,0,LGPL-3.0-only,Digantikan simulasi server Rust Horizon
+lithostitched-1.8.1-neoforge-21.1.jar,lithostitched,Lithostitched,1.8.1,library,none,W1,built-in,317,0,0,0,31,MIT,Worldgen modifiers -> sudah ada modul lithostitched.rs di horizon-port-pack
+lmft-1.1.1+1.21.9-neoforge.jar,lmft,Load My F***ing Tags,1.1.1+1.21.9,performance,none,W0,replaced,10,0,0,0,0,CC0-1.0,Loader tag toleran error
+loconautics-0.1.4BETA.jar,loconautics,Create: Loconautics,0.1.4BETA,content,deep,W3,port,1109,45,72,109,5,"MIT (code), All Rights Reserved (assets)","Kereta & rel di atas sublevel fisika 6-DOF (1109 kelas, 45 blok)"
+lootintegrations-1.21.1-4.9.jar,lootintegrations,Lootintegrations mod,4.9,server-only,data,W1,carry-over,10,0,0,0,0,ARR,Integrasi loot table struktur -> pipeline datapack
+mechanical_botany-1.1.3+1.21.1-neoforged.jar,mechanical_botany,Create: Mechanical Botany,1.1.3,content,machines,W4a,port,41,6,8,415,0,MIT,"Pot mekanik penumbuh tanaman otomatis (41 kelas, 415 resep)"
+melody_neoforge_1.0.10_MC_1.21.jar,melody,Melody,1.0.10,library,none,W0,replaced,20,0,0,0,0,MIT,Library audio FancyMenu
+mezz_config-1.21.1-neoforge-0.7.1-standalone.jar,mezz_config,mezz_config-1.21.1-neoforge-0.7.1-standalone,0.7.1,library,none,W0,replaced,0,0,0,0,0,Unknown (bundled),Library config JEI
+modernfix-neoforge-5.28.0-mc1.21.1.jar,modernfix,ModernFix,5.28.0+mc1.21.1,performance,none,W0,replaced,291,0,0,0,0,GNU LGPL 3.0,Optimasi startup/RAM JVM tidak relevan di Rust
+moonlight-1.21.1-3.9.2-neoforge.jar,moonlight,Moonlight Lib,1.21.1-3.9.2,library,none,W0,replaced,594,1,2,0,0,Supplementaries Team License v.1.6,Library MehVahdJukaar (Supplementaries/Amendments)
+neruina-3.3.5+1.21.1-neoforge.jar,neruina,Neruina,3.3.5,performance,none,W0,replaced,60,0,0,0,0,MIT,Penahan crash tick entity/BE Java
+netherportalfix-neoforge-1.21.1-21.1.1.jar,netherportalfix,NetherPortalFix,21.1.1,server-only,logic,W6,port,6,0,0,0,0,All Rights Reserved,Perbaikan tujuan pulang portal Nether
+notenoughanimations-neoforge-1.12.7-mc1.21.1.jar,notenoughanimations,NotEnoughAnimations,1.12.7,client-ui,client,W6,port,71,0,0,0,0,tr7zw Protective License,"Animasi pihak ketiga tambahan pemain (makan, tangga, peta, 71 kelas)"
+nowheel-2.1.1+1.21.1neoforge.jar,nowheel,Nowheel,2.1.1,performance,none,W0,replaced,23,0,0,0,0,MIT,Culling Flywheel/Create tidak relevan
+open-parties-and-claims-neoforge-1.21.1-0.34.1.jar,openpartiesandclaims,Open Parties and Claims,0.34.1,server-only,deep,W6,port,763,0,0,0,0,GNU Lesser General Public License v3.0 (LGPL-3.0-only),Sistem party & klaim chunk multiplayer + sinkronisasi peta (763 kelas)
+packetfixer-3.3.1-1.20.5-1.21.X-merged.jar,packetfixer,PacketFixer,3.3.1,performance,none,W0,replaced,43,0,0,0,0,MIT,Batas ukuran paket Netty Java
+personality-1.21.1-5.0.2.jar,personality,Personality,5.0.2,content,logic,W5,port,36,0,0,0,0,https://github.com/team-abnormals/personality/blob/main/LICENSE,Duduk di tangga/slab & merangkak (36 kelas)
+petrochem-neoforge-1.21.1-1.3.3.jar,petrochem,Petrochem,1.3.3,content,machines,W4a,port,122,58,65,69,0,MIT License,"Kilang petrokimia, bahan bakar & plastik Create (122 kelas, 58 blok)"
+pipeorgans-0.9.2.1+1.21.1.jar,pipeorgans,Create: Sound of Steam,0.9.2.1+1.21.1,content,machines,W4a,port,161,49,44,39,0,MIT,"Pipa organ musik bertenaga uap + MIDI (161 kelas, 49 blok)"
+player-animation-lib-forge-2.0.4+1.21.1.jar,playeranimator,Player Animator,2.0.4+1.21.1,library,none,W6,needed-api,98,0,0,0,0,MIT,API animasi pemain (dipakai mod animasi/emoten)
+polymorph-neoforge-1.1.0+1.21.1.jar,polymorph,Polymorph,1.1.0+1.21.1,client-ui,logic,W6,port,90,0,0,0,0,LGPL-3.0-or-later,Pemilih konflik resep crafting/furnace saat output bertabrakan (90 kelas)
+powergrid-mc1.21.1-0.6.2.jar,powergrid,Create: Power Grid,0.6.2,content,deep,W4a,port,804,77,128,113,0,Apache-2.0,"Jaringan listrik tegangan/arus AC-DC, trafo, generator (804 kelas, 77 blok)"
+prickle-neoforge-1.21.1-21.1.11.jar,prickle,PrickleMC,21.1.11,library,none,W0,replaced,37,0,0,0,0,LGPL 2.1,Library config Darkhax
+puzzleslib-v21.1.66-mc1.21.1+neoforge.jar,puzzleslib,Puzzles Lib,21.1.66,library,none,W0,replaced,685,0,0,0,0,MPL-2.0,Library Fuzs
+recipeessentials-1.21.1-4.7.jar,recipeessentials,recipeessentials mod,4.7,performance,none,W0,replaced,31,0,0,0,0,ARR,Optimasi cache resep
+redirected-neoforge-1.0.0-1.21.1.jar,redirected,Redirected,1.0.0,other,none,W0,replaced,106,0,0,0,0,LGPL,Perbaikan redirect HTTP Java
+reliable_recipes-3.9.0-1.21.1-neoforge.jar,reliable_recipes,Reliable Recipes,3.9.0+1.21.1,other,none,W1,carry-over,55,0,0,0,0,MIT,Modifikasi resep berbasis JSON -> datapack pipeline
+reliable_remover-3.9.4-1.21.1-neoforge.jar,reliable_remover,Reliable Remover,3.9.4+1.21.1,other,none,W1,carry-over,70,0,0,0,0,MIT,Penghapus resep/enchant JSON (config/reliable_remover/enchant.json) -> pipeline
+resourcefullib-neoforge-1.21-3.0.12.jar,resourcefullib,Resourceful Lib,3.0.12,library,none,W0,replaced,189,0,0,0,0,MIT,Library Team Resourceful (Handcrafted)
+rolling-tones-0.2.2.jar,rollingtones,Rolling Tones,0.2.2,content,client,W3,port,28,0,0,0,0,GPL-3.0-only (code); All Rights Reserved (assets),Efek suara ban/kereta dinamis di sublevel (28 kelas)
+rubberworks-neoforge-1.21.1-1.1.5.jar,rubberworks,Create: Rubberworks,1.1.5,content,machines,W4a,port,48,5,8,39,0,MIT License,"Karet getah & pengolahan karet Create (48 kelas, 5 blok)"
+sable-neoforge-1.21.1-2.0.6.jar,sable,Sable,2.0.6,library,deep,W2,replaced-cleanroom,741,0,0,0,5,PolyForm Shield License 1.0.0,"Sublevel 6-DOF API: digantikan aeronautics-physics (Rapier Apache-2.0, TANPA menyalin kode PolyForm Shield Sable)"
+sablejade-1.3.0.jar,sablejade,Jade Sable Compat,1.3.0,integration,client,W6,port,12,0,0,0,0,MIT,HUD Jade mendukung blok pada kapal 6-DOF (12 kelas)
+sablexaeromaps-1.21.1-1.4.2.jar,sablexaeromaps,Sable Sublevels on Xaero's Maps,1.4.2,integration,client,W6,port,22,0,0,0,0,MIT,Render sublevel kapal 6-DOF pada Minimap/WorldMap (22 kelas)
+serverbrowser-neoforge-1.4.2-1.21.1.jar,serverbrowser,ServerBrowser,1.4.2,client-ui,none,W0,replaced,20,0,0,0,0,ARR,Daftar server publik NeoForge
+shtreimel-neoforge-1.21.1-0.7.0.jar,shtreimel,Shtreimel,0.7.0,content,logic,W3,port,128,0,0,0,0,MIT,Utilitas/ekstensi sublevel Sable & Aeronautics (128 kelas)
+simulatedcoasters-0.1.6.jar,simulatedcoasters,Create: Coasters Simulated,0.1.6,content,deep,W3,port,337,5,6,5,0,MIT,"Roller coaster fisika di atas sublevel (337 kelas, 5 blok)"
+skinlayers3d-neoforge-1.11.4-mc1.21.1.jar,skinlayers3d,3d-Skin-Layers,1.11.4,client-ui,client,W6,port,55,0,0,0,0,tr7zw Protective License,Render lapisan kedua skin pemain secara 3D ekstrusi (55 kelas)
+sliceanddice-4.3.4-neoforge.jar,sliceanddice,Create Slice & Dice,4.3.4,content,machines,W4b,port,70,3,4,10,0,https://github.com/pssbletrngle/sliceanddice/blob/main/1.21.x/LICENSE.md,"Slicer & sprinkler otomasi Farmer's Delight (70 kelas, 3 blok)"
+smarterfarmers-1.21-2.2.4-neoforge.jar,smarterfarmers,Smarter Farmers,1.21-2.2.4,content,logic,W5,port,17,0,0,0,0,Supplementaries Team License v.1.4,AI villager petani menanam bibit mod (17 kelas)
+smoothchunk-1.21-4.4.jar,smoothchunk,Smoothchunk mod,4.4,performance,none,W0,replaced,10,0,0,0,0,ARR,Simpan chunk async bawaan Horizon
+snassets-1.0.3.jar,snassets,SnAssets,1.0.3,other,data,W1,carry-over,1,0,0,0,0,All Rights Reserved,"Bundel aset suara/tekstur 34 MB (1 kelas loader, carry-over lokal)"
+sodium-extra-neoforge-0.9.5+mc1.21.1.jar,sodium_extra,Sodium Extra,0.9.5+mc1.21.1,performance,none,W0,replaced,78,0,0,0,0,LGPLv3,Opsi grafis/partikel bawaan Horizon
+sodium-neoforge-0.8.13+mc1.21.1.jar,sodium,Sodium,0.8.13+mc1.21.1,performance,none,W0,replaced,50,0,0,0,0,Polyform-Shield-1.0.0,Digantikan renderer Vulkan/wgpu Horizon
+someassemblyrequired-5.2.8.jar,someassemblyrequired,Some Assembly Required,5.2.8,content,machines,W5,port,84,2,18,56,0,MIT,"Perakitan sandwich modular (84 kelas, 18 item, 56 resep)"
+structureessentials-1.21.1-5.1.jar,structureessentials,Structure Essentials mod,5.1,performance,none,W0,replaced,25,0,0,0,0,ARR,Optimasi struktur worldgen
+struts-1.3.1.jar,struts,Strut Your Stuff,1.3.1,library,none,W2,replaced,59,0,0,0,0,MIT,Library utilitas Create addons
+supplementaries-1.21.1-4.1.4-neoforge.jar,supplementaries,Supplementaries,1.21.1-4.1.4,content,deep,W5,port,967,291,314,323,47,Supplementaries Team License v.1.5,291 blok dekorasi/redstone/fungsional & 47 worldgen (967 kelas)
+tradeworks-1.0.8.jar,tradeworks,Create: Tradeworks,1.0.8,content,machines,W4a,port,26,58,58,132,0,MIT,"Mesin dagang & koin Create (26 kelas, 58 blok)"
+trading_floor-3.0.16.jar,trading_floor,Create: Trading Floor,3.0.16,content,machines,W4a,port,58,1,1,1,0,MIT,Depot perdagangan otomatis dengan villager (58 kelas)
+txnilib-neoforge-1.0.24-1.21.1.jar,txnilib,TxniLib,1.0.24,library,none,W0,replaced,24,0,0,0,0,MIT,Library utilitas
+watut-neoforge-1.21.0-1.2.7.jar,watut,What Are They Up To,1.21.0-1.2.7,client-ui,client,W6,port,60,0,0,0,0,All Rights Reserved,Indikator pemain lain sedang buka GUI/chat/AFK (60 kelas)
+xaerominimap-neoforge-1.21.1-26.6.0.jar,xaerominimap,Xaero's Minimap,26.6.0,client-ui,client,W6,built-in-extend,559,0,0,0,0,All Rights Reserved,Perluas Minimap bawaan Tachyon (megamap-engine) dengan waypoint & radar
+xaeroworldmap-neoforge-1.21.1-1.47.0.jar,xaeroworldmap,Xaero's World Map,1.47.0,client-ui,client,W6,built-in-extend,299,0,0,0,0,All Rights Reserved,Layar peta dunia penuh + integrasi waypoint di megamap-engine
+yet_another_config_lib_v3-3.8.2+1.21.1-neoforge.jar,yet_another_config_lib_v3,YetAnotherConfigLib,3.8.2+1.21.1-neoforge,library,none,W0,replaced,266,0,0,0,0,LGPL-3.0-or-later,Library UI config YACL

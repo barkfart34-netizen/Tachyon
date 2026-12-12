@@ -15,6 +15,15 @@ pub const COLOURS: [&str; 16] = [
 /// so the marker stands at `0.35 + 1/16` above the block's bottom: the rider ends where Create's.
 pub const MARKER_HEIGHT: f64 = 0.35 + 1.0 / 16.0;
 
+/// The entity a rider sits on. Create has its own `SeatEntity`; a mod here can't add an entity type, and Horizon
+/// refuses a rider on a `minecraft:marker` (`Marker.couldAcceptPassenger` is false: `/ride` answers "couldn't start
+/// riding"), so the seat is an armor stand that is a marker itself (no size, `ArmorStand.isMarker`), which
+/// Horizon seats at the same height as a size-less vehicle.
+pub const SEAT_ENTITY: &str = "minecraft:armor_stand";
+
+/// The byte tags that keep that armor stand inert: no hitbox (`Marker`), unseen, no gravity, silent, unharmed.
+pub const SEAT_ENTITY_FLAGS: [&str; 5] = ["Marker", "Invisible", "NoGravity", "Silent", "Invulnerable"];
+
 /// Game ticks a new seat is left alone while its rider is still being put on it.
 pub const GRACE_TICKS: i64 = 20;
 
@@ -132,6 +141,16 @@ pub fn settle_cell(marker: [f64; 3], cells: &[[i32; 3]]) -> Option<[i32; 3]> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_seat_entity_can_be_ridden_and_is_inert() {
+        // Horizon refuses to seat a rider on a marker; an armor stand with `Marker` takes one without a hitbox.
+        assert_ne!(super::SEAT_ENTITY, "minecraft:marker");
+        assert_eq!(super::SEAT_ENTITY, "minecraft:armor_stand");
+        for flag in ["Marker", "Invisible", "NoGravity"] {
+            assert!(super::SEAT_ENTITY_FLAGS.contains(&flag), "{flag}");
+        }
+    }
+
     use super::*;
 
     #[test]

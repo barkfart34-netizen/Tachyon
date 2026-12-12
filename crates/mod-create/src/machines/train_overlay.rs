@@ -45,6 +45,7 @@ use create_kinetics::rules::deployer;
 use create_kinetics::rules::trains::curve_interaction::{self as breaking, BreakProgress, CurveBreakStage, CurveDestroy};
 use create_kinetics::rules::trains::track_block::{TRACK, nearest_track_axis};
 use create_kinetics::rules::trains::track_outline;
+use create_kinetics::rules::trains::track_shape::TrackShape;
 use create_kinetics::rules::trains::track_overlay::{
     self as rules, Chain, CurveClick, CurvePick, CurveUse, Flag, Hover, Op, OverlaySpot, OverlayType, Preview,
 };
@@ -553,12 +554,26 @@ fn offset_of(from: Pos, to: Pos) -> Vec3 {
 
 /// `TrackTargetingBehaviour.render` for a placed edge point, in the pose of its block entity.
 fn draw_marker(host: &dyn Host, draw: &mut BlockEntityDraw, pos: Pos, target: &TargetingState, ty: OverlayType) {
+    draw_marker_on(host, draw, pos, target, ty, None);
+}
+
+/// `draw_marker`; in a Ponder scene `scene` is the shape of the scene's own track block (the world has none there).
+fn draw_marker_on(host: &dyn Host, draw: &mut BlockEntityDraw, pos: Pos, target: &TargetingState, ty: OverlayType, scene: Option<TrackShape>) {
     let track = target.global_position(pos);
-    if host.block(track) != TRACK {
-        return;
-    }
-    let bezier = target.target_bezier.map(|b| (b.curve_target, b.segment));
-    let Some(chain) = spot_chain(host, track, target.target_positive, bezier, 1.0) else { return };
+    let chain = match scene {
+        Some(shape) => {
+            let Some(&axis) = shape.axes().first() else { return };
+            rules::overlay_chain(OverlaySpot::Straight { axis, up: shape.normal() }, track, target.target_positive, 1.0)
+        }
+        None => {
+            if host.block(track) != TRACK {
+                return;
+            }
+            let bezier = target.target_bezier.map(|b| (b.curve_target, b.segment));
+            spot_chain(host, track, target.target_positive, bezier, 1.0)
+        }
+    };
+    let Some(chain) = chain else { return };
     draw.push();
     draw.translate(offset_of(pos, track).map(|v| v as f32));
     replay(draw, &chain);
@@ -573,23 +588,62 @@ fn text(nbt: &crate::compat::Compound, key: &str) -> String {
     }
 }
 
+/// A station in a Ponder scene (`ponder::STATION`, written by the scene player): the world has no track, block state or train
+/// there, so the scene says which shape its track has, whether the block assembles, and where the flag is on its chase.
+struct SceneStation {
+    shape: TrackShape,
+    assembling: bool,
+    flag: Flag,
+    /// The scene's tick, the clock the flag chases on.
+    time: f64,
+}
+
+fn scene_station(nbt: &crate::compat::Compound) -> Option<SceneStation> {
+    let Some(crate::compat::Tag::Compound(data)) = util::get(nbt, crate::ponder::STATION) else { return None };
+    let shape = world::shape_named(&text(data, "Shape")).unwrap_or(TrackShape::Zo);
+    let float = |key: &str| f64::from(util::float(data, key).unwrap_or_default());
+    Some(SceneStation {
+        shape,
+        assembling: util::boolean(data, "Assembling"),
+        flag: Flag { from: float("FlagFrom") as f32, target: float("FlagTarget") as f32, since: float("FlagSince") },
+        time: f64::from(util::float(nbt, crate::ponder::TICK).unwrap_or_default()),
+    })
+}
+
 fn draw_station(host: &dyn Host, event: &mut BlockEntitySubmitEvent<'_>) {
     let pos = event.pos;
     let nbt = &event.entity.nbt;
     let target = net::load(nbt, EdgePointType::Station, pos);
     let track = target.global_position(pos);
-    let Some(shape) = world::shape_at(host, track) else { return };
+    let scene = scene_station(nbt);
+    let shape = match &scene {
+        Some(scene) => scene.shape,
+        None => {
+            let Some(shape) = world::shape_at(host, track) else { return };
+            shape
+        }
+    };
     let dimension = host.dimension();
-    let assembling = host.block_property(pos, "assembling").as_deref() == Some("true");
-    let train_present = util::boolean(nbt, TRAIN_PRESENT);
-    let time = event.draw.game_time as f64 + f64::from(event.draw.partial);
+    let assembling = match &scene {
+        Some(scene) => scene.assembling,
+        None => host.block_property(pos, "assembling").as_deref() == Some("true"),
+    };
+    // A virtual station has no train (`StationRenderer`: `!be.isVirtual()`), so in a scene only `assembling` picks the flag.
+    let train_present = scene.is_none() && util::boolean(nbt, TRAIN_PRESENT);
+    let time = match &scene {
+        Some(scene) => scene.time,
+        None => event.draw.game_time as f64 + f64::from(event.draw.partial),
+    };
 
-    // The flag: `StationBlockEntity.tick`'s client half, on the frame's clock.
-    let flag = {
-        let mut client = lock(&CLIENT);
-        let entry = client.flags.entry((dimension, pos)).or_insert_with(Flag::lowered);
-        *entry = entry.follow(rules::flag_wanted(train_present, assembling), time);
-        *entry
+    // The flag: `StationBlockEntity.tick`'s client half, on the frame's clock; a scene works its own out (`rules::ponder_station`).
+    let flag = match &scene {
+        Some(scene) => scene.flag,
+        None => {
+            let mut client = lock(&CLIENT);
+            let entry = client.flags.entry((dimension, pos)).or_insert_with(Flag::lowered);
+            *entry = entry.follow(rules::flag_wanted(train_present, assembling), time);
+            *entry
+        }
     };
     let value = flag.value_at(time);
     let settled = flag.settled_at(time);
@@ -606,12 +660,16 @@ fn draw_station(host: &dyn Host, event: &mut BlockEntitySubmitEvent<'_>) {
     draw.pop();
 
     if !assembling || train_present {
-        draw_marker(host, draw, pos, &target, OverlayType::Station);
-    } else if let Some(area) = area_of(host, pos, &target, time as i64) {
+        draw_marker_on(host, draw, pos, &target, OverlayType::Station, scene.as_ref().map(|scene| scene.shape));
+    } else if scene.is_none()
+        && let Some(area) = area_of(host, pos, &target, time as i64)
+    {
+        // (A scene's assembly spots need a scan of its track, which only the world has.)
         draw_assembly(host, draw, offset_of(pos, track), &area);
     }
-    // The flag moves until it settles (and wiggles while it does); then the picture only changes with the data.
-    if settled && !assembling {
+    // The flag moves until it settles (and wiggles while it does); then the picture only changes with the data. A scene's clock
+    // is its own, so its geometry is drawn afresh.
+    if scene.is_none() && settled && !assembling {
         draw.keep();
     }
 }

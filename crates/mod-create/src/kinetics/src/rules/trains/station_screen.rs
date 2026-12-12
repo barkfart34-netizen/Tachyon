@@ -17,8 +17,8 @@
 //!   `removed()` never sends an icon. The scroll's rule is ported as [`icon_step`] and the icon can be set with `/train icon`.
 //! - The door control's `SelectionScrollInput` is a button that steps through the modes on a click (back with a right click)
 //!   and on the wheel.
-//! - The window is drawn in flat rectangles (the textures are Create's art, which the mod doesn't carry), and the train's icon
-//!   as plain blocks of the icon's real width.
+//! - The window is drawn with Create's textures (`rules::gui_textures`, imported from the player's jar at staging); only where
+//!   they are missing is it flat rectangles, with the train's icon as plain blocks of the icon's real width.
 
 use super::edge_blocks::StationEdit;
 use super::train_doors::DoorControl;

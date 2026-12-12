@@ -92,6 +92,14 @@ pub fn observe(host: &mut dyn ClientHost, event: &BlockEntityClientTickEvent<'_>
 /// The dimension the client's structures are in.
 static DIMENSION: Mutex<String> = Mutex::new(String::new());
 
+/// A structure that isn't a block entity (a cart's) reports the dimension it is in.
+pub(crate) fn note_dimension(dimension: &str) {
+    let mut guard = DIMENSION.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if *guard != dimension {
+        *guard = dimension.to_owned();
+    }
+}
+
 fn contraption_of(nbt: &Compound) -> Option<&Compound> {
     match util::get(nbt, "Contraption")? {
         Tag::Compound(c) if !c.is_empty() => Some(c),
@@ -189,7 +197,7 @@ pub fn click_ray(eye: [f64; 3], look: [f64; 3], reach: f64) -> Option<ClientHit>
 }
 
 /// The palette's `key` shape (`Shape` or `Outline`) of each entry of the structure, by the state's text.
-fn palette_shapes(contraption: &Compound, key: &str) -> HashMap<String, Arc<[Aabb]>> {
+pub(crate) fn palette_shapes(contraption: &Compound, key: &str) -> HashMap<String, Arc<[Aabb]>> {
     let mut out = HashMap::new();
     let Some(Tag::Compound(blocks)) = util::get(contraption, "Blocks") else { return out };
     let Some(Tag::List(palette)) = util::get(blocks, "Palette") else { return out };

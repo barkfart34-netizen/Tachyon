@@ -66,9 +66,9 @@ fn lid(colour: &str) -> String {
 // ---- the stack <-> rules bridge ----------------------------------------------------------------
 
 /// Every stack the glue has seen, so what the rules hand back becomes a real stack again.
-type Palette = Vec<(Item, ItemStack)>;
+pub(super) type Palette = Vec<(Item, ItemStack)>;
 
-fn item_of(host: &dyn Host, stack: &ItemStack) -> Item {
+pub(super) fn item_of(host: &dyn Host, stack: &ItemStack) -> Item {
     let max = host.max_stack_size(&stack.item).unwrap_or(64);
     let components = encode_components(stack).map(|t| format!("{t:?}")).unwrap_or_default();
     Item {
@@ -81,7 +81,7 @@ fn item_of(host: &dyn Host, stack: &ItemStack) -> Item {
     }
 }
 
-fn to_rules(host: &dyn Host, palette: &mut Palette, stack: &ItemStack) -> Stack {
+pub(super) fn to_rules(host: &dyn Host, palette: &mut Palette, stack: &ItemStack) -> Stack {
     let item = item_of(host, stack);
     if !palette.iter().any(|(known, _)| *known == item) {
         palette.push((item.clone(), stack.clone()));
@@ -89,7 +89,7 @@ fn to_rules(host: &dyn Host, palette: &mut Palette, stack: &ItemStack) -> Stack 
     Stack::new(item, stack.count)
 }
 
-fn to_real(palette: &Palette, stack: &Stack) -> Option<ItemStack> {
+pub(super) fn to_real(palette: &Palette, stack: &Stack) -> Option<ItemStack> {
     let (_, template) = palette.iter().find(|(item, _)| *item == stack.item)?;
     let mut real = template.clone();
     real.count = stack.count;
@@ -155,12 +155,12 @@ fn save(toolbox: &Toolbox, palette: &Palette) -> Compound {
     inventory
 }
 
-fn read_box(host: &dyn Host, pos: [i32; 3]) -> Option<(Toolbox, Palette)> {
+pub(super) fn read_box(host: &dyn Host, pos: [i32; 3]) -> Option<(Toolbox, Palette)> {
     let entity = host.mod_block_entity(pos)?;
     Some(load(host, &entity.nbt))
 }
 
-fn write_box(host: &mut dyn Host, pos: [i32; 3], toolbox: &Toolbox, palette: &Palette) -> bool {
+pub(super) fn write_box(host: &mut dyn Host, pos: [i32; 3], toolbox: &Toolbox, palette: &Palette) -> bool {
     let inventory = save(toolbox, palette);
     host.change_mod_block_entity(pos, &mut |entity| {
         if util::get(&entity.nbt, INVENTORY) != Some(&Tag::Compound(inventory.clone())) {
@@ -178,25 +178,25 @@ fn tell(host: &mut dyn Host, line: &str) {
 // ---- state kept in memory ----------------------------------------------------------------------
 
 #[derive(Clone)]
-struct Link {
-    dimension: &'static str,
-    pos: [i32; 3],
-    compartment: usize,
+pub(super) struct Link {
+    pub(super) dimension: &'static str,
+    pub(super) pos: [i32; 3],
+    pub(super) compartment: usize,
 }
 
 #[derive(Clone)]
-struct Seen {
-    dimension: &'static str,
-    position: [f64; 3],
-    tick: i64,
+pub(super) struct Seen {
+    pub(super) dimension: &'static str,
+    pub(super) position: [f64; 3],
+    pub(super) tick: i64,
 }
 
 #[derive(Default)]
-struct State {
+pub(super) struct State {
     /// `CreateToolboxData`: for each player, the compartment each hotbar slot is linked to.
-    links: BTreeMap<u128, BTreeMap<usize, Link>>,
+    pub(super) links: BTreeMap<u128, BTreeMap<usize, Link>>,
     /// Players ticked lately, where, so the level tick can find them in a world with no player list.
-    seen: BTreeMap<u128, Seen>,
+    pub(super) seen: BTreeMap<u128, Seen>,
     /// Views open, by window: the toolbox they show.
     open: BTreeMap<i32, ([i32; 3], &'static str)>,
     /// Contents waiting for a placed toolbox's block entity: position, dimension, the saved inventory.
@@ -210,7 +210,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     pending: Vec::new(),
 });
 
-fn state() -> std::sync::MutexGuard<'static, State> {
+pub(super) fn state() -> std::sync::MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 

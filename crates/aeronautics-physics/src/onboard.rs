@@ -44,8 +44,28 @@ fn source_redstone_power(cell: &BlockCell, world_y: f64, speed_mps: f64) -> u8 {
         "minecraft:redstone_block" | "minecraft:redstone_torch" | "minecraft:redstone_wall_torch" => 15,
         "minecraft:lever" | "simulated:throttle_lever" | "create:analog_lever" if cell.powered => 15,
         id if id.ends_with("_button") && cell.powered => 15,
-        "simulated:altitude_sensor" => altitude_sensor_signal(world_y, 64.0, 256.0),
-        "simulated:velocity_sensor" => velocity_sensor_signal(speed_mps, 30.0),
+        "simulated:altitude_sensor" => {
+            let min_y = if cell.altitude_min != 0.0 {
+                f64::from(cell.altitude_min).clamp(-64.0, 384.0)
+            } else {
+                64.0
+            };
+            let max_y = if cell.altitude_max != 0.0 {
+                f64::from(cell.altitude_max).clamp(-64.0, 384.0)
+            } else {
+                256.0
+            }
+            .max(min_y + 8.0);
+            altitude_sensor_signal(world_y, min_y, max_y)
+        }
+        "simulated:velocity_sensor" => {
+            let max_speed = if cell.velocity_max > 0.0 {
+                f64::from(cell.velocity_max).clamp(2.0, 64.0)
+            } else {
+                30.0
+            };
+            velocity_sensor_signal(speed_mps, max_speed)
+        }
         _ => 0,
     }
 }
@@ -354,5 +374,24 @@ mod tests {
         lever.throttle_level = 0.65;
         let net = evaluate_onboard(&[lever], 64.0, 0.0);
         assert!((net.analog_throttle_trim - 0.65).abs() < 1e-5);
+    }
+
+    #[test]
+    fn configured_altitude_and_velocity_sensors_scale_redstone_power() {
+        let mut alt = BlockCell::new([0, 0, 0], "simulated:altitude_sensor", Facing::North);
+        alt.altitude_min = 100.0;
+        alt.altitude_max = 120.0;
+        let vent = BlockCell::new([1, 0, 0], "aeronautics:steam_vent", Facing::North);
+        let below = evaluate_onboard(&[alt.clone(), vent.clone()], 96.0, 0.0);
+        assert!(below.powered_steam_vents.is_empty());
+        let mid = evaluate_onboard(&[alt, vent.clone()], 110.0, 0.0);
+        assert_eq!(mid.powered_steam_vents, vec![1]);
+
+        let mut vel = BlockCell::new([0, 0, 0], "simulated:velocity_sensor", Facing::North);
+        vel.velocity_max = 10.0;
+        let slow = evaluate_onboard(&[vel.clone(), vent.clone()], 64.0, 0.1);
+        assert!(slow.powered_steam_vents.is_empty());
+        let fast = evaluate_onboard(&[vel, vent], 64.0, 8.0);
+        assert_eq!(fast.powered_steam_vents, vec![1]);
     }
 }

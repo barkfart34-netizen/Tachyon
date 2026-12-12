@@ -58,7 +58,7 @@ pub const CREATE: Fetch = Fetch {
     needs: None,
 };
 
-/// Create Aeronautics 1.3.2 for Minecraft 1.21.1 (NeoForge), its bundle: Create Simulated (physics
+/// Create Aeronautics 1.3.3 for Minecraft 1.21.1 (NeoForge), its bundle: Create Simulated (physics
 /// contraptions' blocks), Create Aeronautics (flying ones) and Create Offroad (land vehicles), each
 /// ported as its own mod. Their blocks, items, recipes, textures, models and sounds come from the
 /// jar while `mod-aeronautics` drives its 6-DOF flight and offroad physics. Its assets are its
@@ -67,22 +67,22 @@ pub const AERONAUTICS: Fetch = Fetch {
     id: "aeronautics",
     name: "Create Aeronautics",
     modrinth: "create-aeronautics",
-    version: "1.3.2+mc1.21.1",
-    file: "create-aeronautics-bundled-1.21.1-1.3.2.jar",
-    size: 33_123_131,
-    sha512: "dc7e8e1148fa442243889ba29412207137e1bb86206e6c92bc0a589f1374a466e93de22bdbf14f753984d86c29308fbbdc0f14a4b9618b14c0ac1666a36b46f5",
+    version: "1.3.3+mc1.21.1",
+    file: "create-aeronautics-bundled-1.21.1-1.3.3.jar",
+    size: 33_133_981,
+    sha512: "e28026fd6447b997f2c9b81c1d939094cf26c5c8572c6194b65282106f17257729efaecec670d0f2c84c6d7b2160102b08abb4e5822cf0fc01a4f4c74e5640a8",
     take: &[],
     inner: &[
         Inner {
-            jar: "META-INF/jarjar/dev.simulated_team.simulated.simulated-neoforge-1.21.1-1.3.2.jar",
+            jar: "META-INF/jarjar/dev.simulated_team.simulated.simulated-neoforge-1.21.1-1.3.3.jar",
             take: &["assets/simulated/", "data/simulated/", "data/c/", "data/minecraft/"],
         },
         Inner {
-            jar: "META-INF/jarjar/dev.eriksonn.aeronautics.aeronautics-neoforge-1.21.1-1.3.2.jar",
+            jar: "META-INF/jarjar/dev.eriksonn.aeronautics.aeronautics-neoforge-1.21.1-1.3.3.jar",
             take: &["assets/aeronautics/", "data/aeronautics/", "data/c/", "data/minecraft/"],
         },
         Inner {
-            jar: "META-INF/jarjar/dev.ryanhcode.offroad.offroad-neoforge-1.21.1-1.3.2.jar",
+            jar: "META-INF/jarjar/dev.ryanhcode.offroad.offroad-neoforge-1.21.1-1.3.3.jar",
             take: &["assets/offroad/", "data/offroad/", "data/c/", "data/minecraft/"],
         },
     ],

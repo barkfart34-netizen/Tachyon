@@ -5,7 +5,7 @@
 //! The item holds the schedule as the component `create:train_schedule` (`Schedule.write`: `Entries`, `Cyclic`, `Progress`).
 //!
 //! Known differences from Create, for the README:
-//! - **No schedule screen** (`ScheduleScreen`, `ScheduleMenu`): a right click with the schedule in hand prints its stops, and
+//! - **The schedule screen is `schedule_screen.rs`** (a right click opens it, and prints the stops where it cannot); and
 //!   `/schedule` stands in for the screen: `stop <station>`, `retrieve <address>`, `deliver`, `title <text>`, `throttle <percent>`,
 //!   `when <n> <condition>`, `or <n> <condition>`, `unwait <n>`, `move <n> up|down`, `remove <n>`, `loop [on|off]`, `reset`,
 //!   `clear`. It works on the schedule in the main hand and writes it to the stack on the next inventory tick (a command can't
@@ -125,6 +125,18 @@ fn held(host: &dyn Host, uuid: u128) -> Option<Schedule> {
     Some(schedule_of(&stack).unwrap_or_default())
 }
 
+/// The schedule screen's save: written to the held stack by the next inventory tick, as a command's edit is.
+pub(super) fn store_edit(uuid: u128, schedule: &Schedule) {
+    set_pending(uuid, tag_for(schedule));
+}
+
+/// A right click: the editor opens on the client; where it can't, the stops are printed.
+fn open_or_show(host: &mut dyn Host, uuid: u128, schedule: &Schedule) {
+    if !super::schedule_screen::open(host, uuid, schedule) {
+        show(host, uuid, schedule);
+    }
+}
+
 fn show(host: &mut dyn Host, uuid: u128, schedule: &Schedule) {
     for line in edit::summary(schedule) {
         net::tell(host, uuid, line);
@@ -149,7 +161,7 @@ impl Hooks for Schedules {
             return Flow::Continue;
         }
         if let Some(schedule) = held(&*host, player.uuid) {
-            show(host, player.uuid, &schedule);
+            open_or_show(host, player.uuid, &schedule);
         }
         Flow::Cancel
     }
@@ -165,7 +177,7 @@ impl Hooks for Schedules {
         if crate::util::first_click(&*host, player.uuid, event.pos)
             && let Some(schedule) = held(&*host, player.uuid)
         {
-            show(host, player.uuid, &schedule);
+            open_or_show(host, player.uuid, &schedule);
         }
         Flow::Cancel
     }

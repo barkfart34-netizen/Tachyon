@@ -659,11 +659,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SO
 ## Create for Horizon (mod-create)
 
 `crates/mod-create` and `tachyon/content/_create_decl` bundle
-[Create-Horizon](https://github.com/leanwrldd/Create-Horizon) (commit `d58c0538a6`), a from-scratch
-Rust rewrite of Create (`mc1.21.1-6.0.10`) for Horizon, statically linked into Tachyon (Desktop and
-Android) with local-player solid-contraption collision wired directly in `remote_send_state`, runtime
-extraction of Create's own textures/models/sounds/Ponder assets from the player's fetched
-`create-1.21.1-6.0.10.jar`, and touch-friendly ValueBox controls. Licensed under the MIT license:
+[Create-Horizon](https://github.com/leanwrldd/Create-Horizon) (`0.1.6`, commit `5dff5d42d7`, 243/243 = 100% Create
+`mc1.21.1-6.0.10` block/item declarations), a from-scratch Rust rewrite of Create (`mc1.21.1-6.0.10`) for Horizon,
+statically linked into Tachyon (Desktop and Android) with local-player solid-contraption collision wired directly in
+`remote_send_state`, runtime extraction of Create's own textures/models/sounds/GUI sheets/Ponder assets from the player's
+fetched `create-1.21.1-6.0.10.jar`, and touch-friendly ValueBox controls. Licensed under the MIT license:
 
 ```
 MIT License

@@ -18,6 +18,12 @@ pub const WHEEL_SPEED: f32 = 8.0;
 /// Stress units per RPM (`AllBlocks.WATER_WHEEL`: `CStress.setCapacity(32)`).
 pub const WHEEL_CAPACITY: f32 = 32.0;
 
+/// RPM a Creative Motor makes: its scroll value, flipped for a motor facing a negative
+/// direction (`CreativeMotorBlockEntity.getGeneratedSpeed` through `KineticBlockEntity.convertToDirection`).
+pub fn motor_speed(scroll_value: i32, facing: Dir) -> f32 {
+    (scroll_value * facing.sign()) as f32
+}
+
 /// The crank's speed: 32 RPM while turned, the other way when the player sneaked, and
 /// flipped for a handle facing a negative direction (`HandCrankBlockEntity.getGeneratedSpeed`
 /// through `KineticBlockEntity.convertToDirection`).

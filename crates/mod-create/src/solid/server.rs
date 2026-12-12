@@ -183,6 +183,9 @@ fn pass(host: &mut dyn ServerHost, level: LevelRef, dimension: &str, pos: Pos, e
     let frame = ColliderFrame::new(&pose);
     let area = broad_phase_area(&entry.solid.world_bounds(&pose));
     let Some(found) = level.entities_in(&*host, area.min, area.max) else { return };
+    // A structure on a cart doesn't collide with its own carrier or the cart that carries it.
+    let own = crate::machines::minecart_contraption::own_entities(&*host, pos);
+    let found = found.into_iter().filter(|e| !own.contains(&e.id())).collect::<Vec<_>>();
     let mut entities: Vec<EntityRef> = Vec::new();
     let mut bodies: Vec<EntityBody> = Vec::new();
     for entity in found {

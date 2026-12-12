@@ -369,6 +369,11 @@ impl Hooks for Arms {
             let mut nbt = kinetic::new_entity();
             let arm: Arm<ItemStack> = Arm::new();
             write_saved(&mut nbt, &arm, &Motion::REST, util::game_time(host));
+            // No host here when a client predicts a placement (the time reads 0): leave the stamp out, the first
+            // tick writes it (`since` falls back to now).
+            if util::game_time(host) == 0 {
+                util::remove(&mut nbt, SYNC_TIME);
+            }
             nbt.insert(GOGGLES.into(), Tag::Byte(0));
             nbt.insert(POINTS.into(), Tag::List(Vec::new()));
             (ID.to_owned(), nbt)

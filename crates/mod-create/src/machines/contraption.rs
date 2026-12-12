@@ -892,8 +892,20 @@ fn draw_entity_block(host: &dyn Host, draw: &mut BlockEntityDraw, state: &State)
 /// controller's corner), under the pose in force. `skip` leaves a block out (a piston's pole at
 /// the piston's own cell, which Create draws too: it's the shaft inside).
 pub fn draw_blocks(host: &dyn Host, draw: &mut BlockEntityDraw, parsed: &Parsed, base: [f32; 3]) {
+    draw_blocks_at(host, draw, parsed, base, None);
+}
+
+/// [`draw_blocks`] for a structure that only slides (a piston's, a pulley's, a gantry's, an elevator's): with the controller's
+/// position `pos` its Blaze Burners' heads can turn to the camera.
+pub fn draw_blocks_at(host: &dyn Host, draw: &mut BlockEntityDraw, parsed: &Parsed, base: [f32; 3], pos: Option<[i32; 3]>) {
     // How the structure moves, for the actors' turning heads (`actor_draw.rs`).
     let motion = super::actor_draw::take_motion();
+    // The camera in the structure's own frame: only slid, so the controller's corner and the offset.
+    let aim = pos.and_then(|pos| {
+        let eye = host.client_state()?.eye_position?;
+        let camera = [0, 1, 2].map(|i| eye[i] - f64::from(pos[i]) - f64::from(base[i]));
+        Some(super::burner::Aim { camera: Some(camera), motion: None, initial_along_x: false, owner: pos })
+    });
     for block in &parsed.moving.blocks {
         draw.push();
         draw.translate([
@@ -903,7 +915,8 @@ pub fn draw_blocks(host: &dyn Host, draw: &mut BlockEntityDraw, parsed: &Parsed,
         ]);
         draw_state(host, draw, &block.state);
         // `BlazeBurnerMovementBehaviour.renderInContraption`: the burner's head (the block entity doesn't render here).
-        super::burner::draw_in_structure(host, draw, &block.state, block.local, false);
+        let goggles = block.data.as_ref().is_some_and(|data| util::get(data, "Goggles").is_some());
+        super::burner::draw_in_structure(host, draw, &block.state, block.local, false, goggles, aim.as_ref());
         super::actor_draw::draw_actor(host, draw, &block.state, block.local, motion);
         draw.pop();
     }

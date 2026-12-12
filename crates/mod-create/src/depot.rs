@@ -41,6 +41,8 @@ const PREV_OFFSET: &str = "PrevOffset";
 const ANGLE: &str = "Angle";
 const IN_DIRECTION: &str = "InDirection";
 const LOCKED: &str = "Locked";
+/// The game time of the server tick that moved the held item to `Pos` (not Create's: clients draw the slide from it).
+const TICKED: &str = "Ticked";
 /// What clients get of the output slots (`processingOutputBuffer`): `Slot` and the stack.
 const OUTPUT_BUFFER: &str = "OutputBuffer";
 /// `DepotItemHandler.getSlots()`: the held item and the eight slots of `processingOutputBuffer`.
@@ -251,9 +253,9 @@ pub fn tick(host: &mut dyn Host, pos: [i32; 3], entity: &mut ModBlockEntity) {
         offer_to_press(host, pos, stack, &mut transport);
     }
     if saved != Some(transport) {
-        entity
-            .nbt
-            .insert(HELD.into(), Tag::Compound(transport.write()));
+        let mut held = transport.write();
+        held.insert(TICKED.into(), Tag::Long(util::game_time(host)));
+        entity.nbt.insert(HELD.into(), Tag::Compound(held));
         host.block_entity_sync(pos);
     }
 }
@@ -617,17 +619,23 @@ pub(crate) fn apply_held(
     true
 }
 
-/// What clients get: `HeldItem` with its stack, and the output buffer (always, so a client that
-/// had stacks there hears they are gone).
+/// What clients get: `HeldItem` with its stack, and the output buffer. Both always, so a client
+/// that had a stack there hears it is gone: a client merges each update tag into what it has, and
+/// a key left out keeps its old value (an emptied depot went on drawing the taken item).
 pub fn update_tag(entity: &ModBlockEntity) -> Compound {
     let mut tag = Compound::new();
-    if let (Some(Some(stack)), Some(transport)) =
-        (entity.items.first(), Transport::read(&entity.nbt))
-    {
-        let mut held = transport.write();
-        held.insert(ITEM.into(), stack_tag(stack));
-        tag.insert(HELD.into(), Tag::Compound(held));
-    }
+    let held = match (entity.items.first(), Transport::read(&entity.nbt)) {
+        (Some(Some(stack)), Some(transport)) => {
+            let mut held = transport.write();
+            held.insert(ITEM.into(), stack_tag(stack));
+            if let Some(ticked) = get(&entity.nbt, HELD).and_then(|held| held.get(TICKED)) {
+                held.insert(TICKED.into(), ticked.clone());
+            }
+            held
+        }
+        _ => Compound::new(),
+    };
+    tag.insert(HELD.into(), Tag::Compound(held));
     let outputs = entity
         .items
         .iter()
@@ -724,16 +732,27 @@ pub fn right_click(host: &mut dyn Host, pos: [i32; 3], face: [i32; 3]) -> Flow {
         && &*stack.item != MECHANICAL_ARM
         && empty_main_hand(host, &player, &stack)
     {
-        put_down(host, pos, stack, player.yaw);
-        util::create_sound_at(host, "depot_slide", pos, 1.0, 1.0);
+        // The hand is already empty: a refused write must not lose the stack (play-test 2026-12-08,
+        // a Depot under a Press from an older build took nothing and the ingots were gone).
+        if put_down(host, pos, stack.clone(), player.yaw) {
+            util::create_sound_at(host, "depot_slide", pos, 1.0, 1.0);
+        } else if let Some(rest) = host.give_stack(uuid, stack) {
+            let dimension = host.dimension();
+            let mut nbt = Compound::new();
+            nbt.insert(ITEM.into(), stack_tag(&rest));
+            if let Some(id) = host.summon(&dimension, "minecraft:item", player.position, nbt) {
+                host.set_item_entity(&dimension, id, rest);
+            }
+        }
     }
     host.block_entity_sync(pos);
     Flow::Cancel
 }
 
 /// The tail of `SharedDepotBlockMethods.onUse`: `stack` slides onto the depot from the side the
-/// player faces (`player.getDirection()`), starting a quarter of the way in.
-fn put_down(host: &mut dyn Host, pos: [i32; 3], stack: ItemStack, yaw: f32) {
+/// player faces (`player.getDirection()`), starting a quarter of the way in. False when the write
+/// was refused and the depot holds nothing of it.
+fn put_down(host: &mut dyn Host, pos: [i32; 3], stack: ItemStack, yaw: f32) -> bool {
     let transport = Transport::new((random() % 360) as i32, looking(yaw, 0.0), 0.25);
     let mut stack = Some(stack);
     host.change_mod_block_entity(pos, &mut |entity| {
@@ -744,7 +763,7 @@ fn put_down(host: &mut dyn Host, pos: [i32; 3], stack: ItemStack, yaw: f32) {
         entity
             .nbt
             .insert(HELD.into(), Tag::Compound(transport.write()));
-    });
+    })
 }
 
 /// A right click's put-down, for the glue tests.
@@ -874,7 +893,11 @@ pub fn draw(host: &dyn Host, draw: &mut BlockEntityDraw, entity: &ModBlockEntity
     if let Some((transport, stack)) = held {
         draw.push();
         draw.translate(nudge(0));
-        let along = lerp(transport.prev_pos, transport.pos);
+        let ticked = get(&entity.nbt, HELD).and_then(|held| match held.get(TICKED) {
+            Some(Tag::Long(time)) => Some(*time),
+            _ => None,
+        });
+        let (along, turned) = slide(&transport, ticked, draw.game_time, partial);
         let mut side = lerp(transport.prev_offset, transport.offset);
         let from = transport.from;
         if from.axis() != Axis::Y {
@@ -890,7 +913,7 @@ pub fn draw(host: &dyn Host, draw: &mut BlockEntityDraw, entity: &ModBlockEntity
                 [0.0, 0.0, side]
             });
         }
-        draw_stack(host, draw, &stack, transport.angle, &mut JavaRandom::new(0));
+        draw_stack(host, draw, &stack, turned, &mut JavaRandom::new(0));
         draw.pop();
         // Kept once it has stopped sliding: until then it reads the partial tick.
         at_rest = transport.at_rest();
@@ -912,6 +935,28 @@ pub fn draw(host: &dyn Host, draw: &mut BlockEntityDraw, entity: &ModBlockEntity
     }
 }
 
+/// Where the held item is drawn along its slide, and its turn, at `game_time + partial`.
+///
+/// Create's client ticks the item itself and lerps its last two positions. Here only the server
+/// ticks it, and lerping the two positions of each update shook the item: an update lands partway
+/// through a client tick, so the drawn item jumped a step ahead, then back at the next tick. The
+/// slide is the same curve from any of its points (`0.5 - pos` shrinks by a quarter a tick), so it
+/// is drawn from the last update's point and the server tick that made it, a tick behind as before.
+fn slide(transport: &Transport, ticked: Option<i64>, game_time: i64, partial: f32) -> (f32, f32) {
+    let angle = transport.angle as f32;
+    let (Some(ticked), false) = (ticked, transport.at_rest()) else {
+        let along = transport.prev_pos + (transport.pos - transport.prev_pos) * partial;
+        return (along, angle);
+    };
+    // Ticks since the update's position, less one; a client clock a little off the server's
+    // only shifts the slide.
+    let ticks = ((game_time - ticked) as f32 + partial - 1.0).clamp(-2.0, 4.0);
+    let diff = 0.5 - transport.pos;
+    let along = (0.5 - diff * 0.75f32.powf(ticks)).clamp(0.0, 0.5);
+    let turned = if diff > 1.0 / 32.0 { angle + ticks.max(-1.0) } else { angle };
+    (along, turned)
+}
+
 fn int_of(tag: &Tag) -> i32 {
     match tag {
         Tag::Int(value) => *value,
@@ -926,7 +971,7 @@ fn draw_stack(
     host: &dyn Host,
     draw: &mut BlockEntityDraw,
     stack: &ItemStack,
-    angle: i32,
+    angle: impl Into<f64>,
     r: &mut JavaRandom,
 ) {
     // `Mth.log2`, rounded down, halved.
@@ -934,7 +979,7 @@ fn draw_stack(
     // Stands in for `BakedModel.isGui3d`: an item that is also a block.
     let block = host.default_state(&stack.item).is_some();
     draw.push();
-    draw.rotate_about(UP, angle as f32, ORIGIN);
+    draw.rotate_about(UP, angle.into() as f32, ORIGIN);
     for i in 0..=copies {
         let i = i as f32;
         draw.push();
@@ -976,6 +1021,24 @@ mod tests {
     }
 
     #[test]
+    fn drawn_slide_does_not_jump_when_an_update_lands() {
+        let mut before = Transport::new(200, Dir::North, 0.25);
+        before.tick();
+        let mut after = before;
+        after.tick();
+        // The update for tick 101 lands at any point of the client's tick: the item is drawn in
+        // the same place either side of it.
+        for partial in [0.0, 0.3, 0.7, 1.0] {
+            let (old, old_turn) = slide(&before, Some(100), 101, partial);
+            let (new, new_turn) = slide(&after, Some(101), 101, partial);
+            assert!((old - new).abs() < 1e-5, "{old} {new} at {partial}");
+            assert!((old_turn - new_turn).abs() < 1e-3, "{old_turn} {new_turn}");
+        }
+        // And it moves forward as the tick goes on.
+        assert!(slide(&after, Some(101), 101, 0.9).0 > slide(&after, Some(101), 101, 0.1).0);
+    }
+
+    #[test]
     fn slide_settles_in_the_centre() {
         let mut t = Transport::new(200, Dir::North, 0.25);
         for _ in 0..40 {
@@ -1006,6 +1069,15 @@ mod tests {
         assert!(is_empty(&[None, None]));
         assert!(!is_empty(&[Some(stack.clone()), None]));
         assert!(!is_empty(&[None, Some(stack)]));
+    }
+
+    #[test]
+    fn an_emptied_depot_still_sends_its_held_item_key() {
+        let mut entity = ModBlockEntity { id: ID.into(), items: vec![None; 1], ..Default::default() };
+        entity.nbt.insert(HELD.into(), Tag::Compound(Transport::new(90, Dir::West, 0.25).write()));
+        let tag = update_tag(&entity);
+        // Empty, so the client's merge replaces the stack it drew.
+        assert_eq!(get(&tag, HELD), Some(&Tag::Compound(Compound::new())));
     }
 
     #[test]

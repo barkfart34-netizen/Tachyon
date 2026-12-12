@@ -28,7 +28,7 @@ pub fn create_active() -> bool {
 
 /// Marker written into `horizon-mods/create/` once `create_port::stage_create_horizon`
 /// has staged the `Create-Horizon` declarations and Create 6.0.10 JAR assets.
-pub const CREATE_HORIZON_STAMP: &str = ".tachyon-create-horizon-v2";
+pub const CREATE_HORIZON_STAMP: &str = ".tachyon-create-horizon-v3";
 
 fn create_package_dir() -> std::path::PathBuf {
     horizon_client::logging::game_home()

@@ -290,6 +290,10 @@ pub struct Cannon {
     pub remaining_fuel: i32,
     pub blocks_placed: i32,
     pub blocks_to_place: i32,
+    /// What the last finished print placed and counted: `resetPrinter` zeroes `blocks_placed` and `blocks_to_place`
+    /// as Create's does (its screen shows only a progress bar), so the chat summary keeps the totals here.
+    pub last_placed: i32,
+    pub last_total: i32,
     /// 0 to 3, `REPLACE_MODES`.
     pub replace_mode: i32,
     pub skip_missing: bool,
@@ -315,6 +319,8 @@ impl Cannon {
             remaining_fuel: 0,
             blocks_placed: 0,
             blocks_to_place: 0,
+            last_placed: 0,
+            last_total: 0,
             replace_mode: 2,
             skip_missing: false,
             replace_block_entities: false,
@@ -431,6 +437,8 @@ impl Cannon {
         effects.push(Effect::ClearBlueprint { give_empty: true });
         self.state = RunState::Stopped;
         self.status = "finished".to_owned();
+        self.last_placed = self.blocks_placed;
+        self.last_total = self.blocks_to_place.max(self.blocks_placed);
         self.reset_printer(printer, effects);
         effects.push(Effect::FinishSound);
         effects.push(Effect::Update);
@@ -484,6 +492,8 @@ impl Cannon {
             return;
         }
         *printer = Some(loaded);
+        self.last_placed = 0;
+        self.last_total = 0;
         self.state = RunState::Paused;
         self.status = "ready".to_owned();
         self.update_checklist(printer.as_ref(), io);
@@ -663,14 +673,25 @@ impl Cannon {
         Existing { state, has_block_entity }
     }
 
+    /// The counts the summary shows: the running ones, or after a print the totals it finished with (Create's own
+    /// counters are back to 0 by then).
+    pub fn shown_totals(&self) -> (i32, i32) {
+        if self.status == "finished" && self.blocks_to_place == 0 && self.blocks_placed == 0 {
+            (self.last_placed, self.last_total)
+        } else {
+            (self.blocks_placed, self.blocks_to_place)
+        }
+    }
+
     /// The Schematicannon's status in words, for the chat.
     pub fn summary(&self) -> Vec<String> {
+        let (placed, total) = self.shown_totals();
         let mut lines = vec![format!(
             "{} ({}): {} / {} blocks placed, {} shots of fuel left",
             status_text(&self.status),
             self.state.name().to_lowercase(),
-            self.blocks_placed,
-            self.blocks_to_place,
+            placed,
+            total,
             if self.has_creative_crate { "unlimited".to_owned() } else { self.remaining_fuel.max(0).to_string() },
         )];
         if let Some(item) = &self.missing_item {
@@ -821,6 +842,10 @@ mod tests {
         assert!(effects.contains(&Effect::ClearBlueprint { give_empty: true }));
         assert_eq!(cannon.status, "finished");
         assert_eq!(cannon.state, RunState::Stopped);
+        // Create's counters are back to 0 once finished; the summary keeps what the print did (play-test 2026-11-30:
+        // it read "0 / 0 blocks placed").
+        assert_eq!((cannon.blocks_placed, cannon.blocks_to_place), (0, 0));
+        assert!(cannon.summary()[0].contains("2 / 2 blocks placed"), "{}", cannon.summary()[0]);
         assert_eq!(io.stock["minecraft:stone"], 4);
         // One gunpowder was burned.
         assert_eq!(io.fuel, 0);

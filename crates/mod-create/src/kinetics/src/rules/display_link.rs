@@ -1090,6 +1090,25 @@ mod tests {
     }
 
     #[test]
+    fn a_speedometer_on_nixie_tubes_writes_its_rpm() {
+        // Play-test 2026-11-30: a Speedometer on a 16 RPM motor showed "0 0" on its tubes. The text the tubes
+        // are given is the speed ("16 RPM"), two characters to a tube, whatever the row's width.
+        let mut cfg = Config::default();
+        for columns in [2, 4, 8] {
+            let stats = Stats { rows: 1, columns };
+            let lines = provide_text(Source::KineticSpeed, &mut cfg, &Reading::Speed(16.0), &stats, Target::NixieTube);
+            assert_eq!(lines, vec!["16 RPM"]);
+        }
+        let first = &provide_text(Source::KineticSpeed, &mut cfg, &Reading::Speed(16.0), &Stats { rows: 1, columns: 4 }, Target::NixieTube)[0];
+        let shown = |index: usize| super::super::nixie_tube::displayed(Some(first), 0, index);
+        assert_eq!(shown(0), ("1".to_owned(), "6".to_owned()));
+        assert_eq!(shown(1), (" ".to_owned(), "R".to_owned()));
+        // A speedometer that isn't read writes "0", which is not what the redstone strength would show.
+        let missing = provide_text(Source::KineticSpeed, &mut cfg, &Reading::Missing, &Stats { rows: 1, columns: 2 }, Target::NixieTube);
+        assert_eq!(missing, vec!["0"]);
+    }
+
+    #[test]
     fn the_stopwatch_starts_when_first_read() {
         let mut cfg = Config::default();
         let at = |now| Reading::Stopwatch { running: true, game_time: now };

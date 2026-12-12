@@ -209,6 +209,24 @@ pub fn lid_at(state: State, lid0: f32, start: i64, now: i64, rpm: f32, horizonta
     }
 }
 
+/// The lid of an ejector in a Ponder scene at scene tick `now`: shut and charged until `launched` (`world.modifyBlockEntity(..,
+/// ejector -> ejector.activateDeferred())`), then thrown open and wound back as an ejector's is (`State::Launching` until the lid is
+/// out far enough, then `State::Retracting` from fully open). `None` for one the scene never launched.
+pub fn scene_lid(launched: Option<i64>, now: i64, rpm: f32, horizontal: i32, vertical: i32) -> f32 {
+    let Some(launched) = launched.filter(|&at| now >= at) else { return 0.0 };
+    // `EjectorBlockEntity.tick`: while launching it chases one more step each tick and flips to retracting once it is open.
+    let (mut lid, mut opened) = (0.0, launched);
+    while !lid_is_open(lid) {
+        lid = launch_chase(lid);
+        opened += 1;
+    }
+    if now < opened {
+        lid_at(State::Launching, 0.0, launched, now, rpm, horizontal, vertical)
+    } else {
+        lid_at(State::Retracting, 1.0, opened, now, rpm, horizontal, vertical)
+    }
+}
+
 /// One tick of a retracting lid: `Mth.clamp(lid - getWindUpSpeed(), 0, 1)`.
 pub fn wind_up(lid: f32, speed: f32) -> f32 {
     (lid - speed).clamp(0.0, 1.0)
@@ -302,6 +320,28 @@ pub fn remaining_space(setting: i32, item_max: u32, present: u32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scene_ejector_nobody_launched_stays_shut() {
+        assert_eq!(scene_lid(None, 500, 64.0, 1, 0), 0.0);
+        assert_eq!(scene_lid(Some(100), 99, 64.0, 1, 0), 0.0);
+    }
+
+    #[test]
+    fn a_scene_ejector_throws_its_lid_open_in_a_few_ticks_then_winds_it_back() {
+        let at = |now| scene_lid(Some(100), now, 64.0, 1, 0);
+        assert_eq!(at(100), 0.0);
+        assert!(at(101) > 0.7 && at(101) < 0.9, "{}", at(101));
+        // Open from the third tick (`lid > 1 - 1 / 16`), where it starts to retract at `rpm / 256` a tick.
+        assert_eq!(at(102), 1.0);
+        assert!((at(104) - (1.0 - 2.0 * wind_up_speed(64.0, 1, 0))).abs() < 1e-6);
+        assert_eq!(at(1000), 0.0);
+    }
+
+    #[test]
+    fn a_stopped_scene_ejector_keeps_its_lid_open() {
+        assert_eq!(scene_lid(Some(10), 1000, 0.0, 1, 0), 1.0);
+    }
 
     #[test]
     fn a_launcher_for_the_default_target_is_a_short_hop() {

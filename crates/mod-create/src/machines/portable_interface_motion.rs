@@ -84,6 +84,10 @@ pub enum Pose<'a> {
     /// A structure that turns right-handed about the axis through the anchor cell's centre by
     /// `angle(t)` degrees.
     Turning { anchor: Pos, axis: Axis, angle: &'a dyn Fn(f64) -> f64 },
+    /// A structure on a minecart (`OrientedContraptionEntity`): the world position of the anchor cell's
+    /// minimum corner at `t`, turned about Y through the anchor cell's centre by `angle(t)` degrees
+    /// (`initialYaw - yaw`).
+    Oriented { origin: &'a dyn Fn(f64) -> [f64; 3], angle: &'a dyn Fn(f64) -> f64 },
 }
 
 impl Pose<'_> {
@@ -100,6 +104,11 @@ impl Pose<'_> {
                 let a = rules::centre(*anchor);
                 [a[0] + turned[0], a[1] + turned[1], a[2] + turned[2]]
             }
+            Pose::Oriented { origin, angle } => {
+                let turned = rules::rotate_vec(l, Axis::Y, angle(t));
+                let o = origin(t);
+                [o[0] + 0.5 + turned[0], o[1] + 0.5 + turned[1], o[2] + 0.5 + turned[2]]
+            }
         }
     }
 
@@ -108,6 +117,7 @@ impl Pose<'_> {
         match self {
             Pose::Translating { .. } => v,
             Pose::Turning { axis, angle, .. } => rules::rotate_vec(v, *axis, angle(t)),
+            Pose::Oriented { angle, .. } => rules::rotate_vec(v, Axis::Y, angle(t)),
         }
     }
 
@@ -117,6 +127,7 @@ impl Pose<'_> {
         match self {
             Pose::Translating { .. } => v,
             Pose::Turning { axis, angle, .. } => rules::rotate_vec(v, *axis, -angle(t)),
+            Pose::Oriented { angle, .. } => rules::rotate_vec(v, Axis::Y, -angle(t)),
         }
     }
 }

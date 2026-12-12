@@ -68,7 +68,7 @@ fn destroy(host: &mut dyn Host, player: &NativeServerPlayer, msg: CurveDestroy) 
     let creative = player.game_mode == util::CREATIVE;
     if msg.wrench {
         let pitch = (util::random() % 1000) as f32 / 1000.0 * 0.5 + 0.5;
-        host.play_sound("create:wrench_remove", util::centre(msg.sound_source), BLOCKS, 1.0, pitch);
+        util::create_sound_at(host, "wrench_remove", msg.sound_source, 1.0, pitch);
         if !creative {
             for (girder, count) in rules::items_for_player(&bc) {
                 let stack = stack(if girder { GIRDER } else { TRACK }, count);

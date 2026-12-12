@@ -43,6 +43,11 @@ fn lock() -> std::sync::MutexGuard<'static, Client> {
     CLIENT.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Whether the player drives a train now (`ControlsHandler.getContraption() != null`), for the honk key.
+pub(super) fn controlling() -> bool {
+    lock().controlling
+}
+
 fn playing(host: &dyn Host) -> bool {
     host.client_state().is_some_and(|client| client.screen == NativeScreenKind::Playing)
 }

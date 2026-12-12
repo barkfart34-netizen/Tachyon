@@ -13,7 +13,7 @@
 //!   also when a neighbour changes (Horizon's neighbour hook can't reach a block entity);
 //! - copycat blocks are not looked through (there are none yet);
 //! - `fallDistance` isn't reset for entities in the current (the Host can't set it);
-//! - particles and the wind sound are left out.
+//! - the wind sound is left out; the particles are `fan_particles`.
 
 use crate::{Axis, Dir};
 
@@ -605,7 +605,7 @@ pub const BLASTING_DAMAGE: f32 = 4.0;
 pub const SMOKING_FIRE_TICKS: i32 = 40;
 /// Damage in smoke (`CreateDamageSources.fanFire`, 2).
 pub const SMOKING_DAMAGE: f32 = 2.0;
-/// Haunting blinds for 30 ticks and slows (amplifier 1) for 20, with no particles.
+/// Haunting blinds for 30 ticks and slows (amplifier 1) for 20 (the effect's own particles are off).
 pub const HAUNTING_BLINDNESS: (i32, u8) = (30, 0);
 pub const HAUNTING_SLOWNESS: (i32, u8) = (20, 1);
 /// Splashing hurts these by drowning for 2 (`entity.damageSources().drown()`).

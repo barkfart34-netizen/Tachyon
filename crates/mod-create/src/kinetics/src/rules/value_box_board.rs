@@ -6,8 +6,9 @@
 //! `Settings` it ends on.
 //!
 //! Known differences from Create, for the README:
-//! - The bar is drawn with flat rectangles, not Create's brass-framed textures (they are read from Create's own
-//!   jar in Create and this port doesn't import that texture sheet), and an option's icon is its name.
+//! - The bar is drawn with Create's brass-framed `value_settings.png` (imported from the player's jar at staging, layout in
+//!   `rules::gui_textures`; flat rectangles where the sheet is missing), the board doesn't fade in, and an option's icon is
+//!   its name.
 //! - The pointer isn't warped to the current value when the board opens (Horizon has no call to move the
 //!   cursor): the bar starts where the pointer is, which is where the click was, and the current value is
 //!   marked with a tick on the bar.

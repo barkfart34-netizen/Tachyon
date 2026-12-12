@@ -55,6 +55,36 @@ pub fn cells_under(feet: [f64; 3]) -> [Pos; 2] {
     [at, [at[0], at[1] - 1, at[2]]]
 }
 
+/// Half the width of a player's box (`EntityDimensions` 0.6): how far from its middle it reaches.
+pub const HALF_WIDTH: f64 = 0.3;
+
+/// Every block whose cell the entity's feet touch, for `BeltBlock.entityInside`, which the game runs for each
+/// block cell the entity's box overlaps (the feet's own cell and the one below first, then the cells beside
+/// them that the box reaches). Standing on a slope the belt block that carries the entity is often the next
+/// one along, one up or down, which only this finds.
+pub fn cells_touched(feet: [f64; 3]) -> Vec<Pos> {
+    let mut cells = Vec::with_capacity(10);
+    let mut push = |cell: Pos| {
+        if !cells.contains(&cell) {
+            cells.push(cell);
+        }
+    };
+    for cell in cells_under(feet) {
+        push(cell);
+    }
+    let low = [feet[0] - HALF_WIDTH, feet[2] - HALF_WIDTH].map(|v| v.floor() as i32);
+    let high = [feet[0] + HALF_WIDTH, feet[2] + HALF_WIDTH].map(|v| v.floor() as i32);
+    let y = feet[1].floor() as i32;
+    for dy in [0, -1] {
+        for x in low[0]..=high[0] {
+            for z in low[1]..=high[1] {
+                push([x, y + dy, z]);
+            }
+        }
+    }
+    cells
+}
+
 /// One tick's carry, in blocks (`transportEntity`'s `movement`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Carry {
@@ -288,6 +318,18 @@ mod tests {
     fn the_feet_look_in_their_own_block_and_the_one_below() {
         assert_eq!(cells_under([3.4, 5.8, -1.2]), [[3, 5, -2], [3, 4, -2]]);
         assert_eq!(cells_under([3.4, 5.0, 0.0]), [[3, 5, 0], [3, 4, 0]]);
+    }
+
+    #[test]
+    fn the_cells_the_box_reaches_follow_the_feet_ones() {
+        // In the middle of a block: only its own and the one below.
+        assert_eq!(cells_touched([3.5, 5.8, 3.5]), vec![[3, 5, 3], [3, 4, 3]]);
+        // Near the edge the box reaches the next block along, at the feet's height and the one below
+        // (a belt running down a slope, or the next flat one).
+        let cells = cells_touched([3.9, 5.8, 3.5]);
+        assert_eq!(&cells[..2], &[[3, 5, 3], [3, 4, 3]]);
+        assert!(cells.contains(&[4, 5, 3]) && cells.contains(&[4, 4, 3]));
+        assert_eq!(cells.len(), 4);
     }
 
     #[test]

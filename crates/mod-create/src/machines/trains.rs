@@ -609,13 +609,14 @@ fn bogey_data(carriage: &Carriage, graph: &TrackGraph, pose: &CarriagePose, dera
 }
 
 /// The whole data of an anchor: the structure for the client, whose train and carriage, and the pose.
-fn anchor_data(train: Uuid, carriage: i32, rt: &CarriageRt, motion: &Motion, initial_yaw: f32, spacing: i32, bogeys: &[BogeyData], derailed: bool) -> Compound {
+#[allow(clippy::too_many_arguments)]
+fn anchor_data(train: Uuid, carriage: i32, index: i32, rt: &CarriageRt, motion: &Motion, initial_yaw: f32, spacing: i32, bogeys: &[BogeyData], derailed: bool) -> Compound {
     let mut c = Compound::new();
     c.insert("Running".into(), Tag::Byte(1));
     c.insert("Contraption".into(), Tag::Compound(rt.structure.to_nbt(false)));
     c.insert(draw::TRAIN.into(), uuid_tag(train));
     c.insert(draw::CARRIAGE.into(), Tag::Int(carriage));
-    draw::write_pose(&mut c, motion, initial_yaw, spacing, bogeys, derailed);
+    draw::write_pose(&mut c, motion, initial_yaw, spacing, index, bogeys, derailed);
     draw::write_hats(&mut c, &rt.hats);
     c
 }
@@ -631,6 +632,7 @@ fn update_anchor(
     graph: &TrackGraph,
     derailed: bool,
     spacing: i32,
+    index: i32,
     rt: &mut CarriageRt,
     pose_now: CarriagePose,
     now: i64,
@@ -676,7 +678,7 @@ fn update_anchor(
         host.set_block(dimension, cell, state, ANCHOR_FLAGS);
         let motion = Motion::new(&pose_now, &before.unwrap_or(pose_now), now);
         let bogeys = bogey_data(carriage, graph, &pose_now, derailed, rt, diff);
-        let data = anchor_data(train_id, carriage.id, rt, &motion, initial_yaw, spacing, &bogeys, derailed);
+        let data = anchor_data(train_id, carriage.id, index, rt, &motion, initial_yaw, spacing, &bogeys, derailed);
         host.set_block_tag(dimension, cell, Tag::Compound(data));
         host.block_entity_sync(cell);
         if let Some(old) = rt.anchor.replace(cell) {
@@ -705,7 +707,7 @@ fn update_anchor(
     if !moved || rt.fresh || now - rt.data_at >= DATA_EVERY {
         let hats = rt.hats.clone();
         let wrote = host.change_mod_block_entity(anchor, &mut |e| {
-            draw::write_pose(&mut e.nbt, &motion, initial_yaw, spacing, &bogeys, derailed);
+            draw::write_pose(&mut e.nbt, &motion, initial_yaw, spacing, index, &bogeys, derailed);
             draw::write_hats(&mut e.nbt, &hats);
         });
         if wrote {
@@ -839,6 +841,8 @@ fn run(host: &mut dyn Host, dimension: &'static str, dim: &mut Dim, now: i64) {
     place_carriages(host, dimension, dim, &mut rails, now);
     stations(host, dim, &mut rails);
     drive_players(host, dimension, dim, &mut rails, now);
+    let drivers: HashMap<u128, Uuid> = dim.drives.iter().map(|(player, drive)| (*player, drive.train)).collect();
+    super::train_sounds::server_tick(host, &dim.carriages, &mut rails, &drivers, now);
     tell_owners(host, &mut rails);
     if dim.dirty || (now - dim.saved_at >= SAVE_EVERY && !rails.trains.is_empty()) || now - dim.saved_at >= SAVE_EVERY * 6 {
         save(host, dim, &rails);
@@ -975,7 +979,7 @@ fn place_carriages(host: &mut dyn Host, dimension: &'static str, dim: &mut Dim, 
                 }
             }
             let carriage_copy = carriage.clone();
-            update_anchor(host, dimension, *id, &carriage_copy, graph, derailed, spacing_of[i], rt, pose_now, now);
+            update_anchor(host, dimension, *id, &carriage_copy, graph, derailed, spacing_of[i], i as i32, rt, pose_now, now);
             // The cargo is read from the structure, and the doors (actors of the carriage's structure) tick.
             let force = rt.cargo_dirty;
             let silent = std::mem::take(&mut rt.cargo_silent);
@@ -1579,14 +1583,33 @@ mod tests {
 
     #[test]
     fn a_tree_survives_the_tag() {
-        let tree = Value::Compound(vec![
-            ("Id".into(), Value::IntArray(vec![1, 2, 3, 4])),
-            ("Speed".into(), Value::Double(0.25)),
-            ("Name".into(), Value::Str("Express".into())),
-            ("Data".into(), Value::ByteArray(vec![1, -2, 3])),
-            ("List".into(), Value::List(vec![Value::Int(1), Value::Int(2)])),
+        // A tag compound keeps its keys sorted (the mod API's `Compound` is a BTreeMap; Java's CompoundTag keeps no
+        // order either), so the tree comes back in key order. Readers find fields by key, not by place.
+        fn tree(fields: &[(&str, Value)]) -> Value {
+            Value::Compound(fields.iter().map(|(k, v)| (k.to_string(), v.clone())).collect())
+        }
+        let id = Value::IntArray(vec![1, 2, 3, 4]);
+        let speed = Value::Double(0.25);
+        let name = Value::Str("Express".into());
+        let data = Value::ByteArray(vec![1, -2, 3]);
+        let list = Value::List(vec![Value::Int(1), Value::Int(2)]);
+        let written = tree(&[
+            ("Id", id.clone()),
+            ("Speed", speed.clone()),
+            ("Name", name.clone()),
+            ("Data", data.clone()),
+            ("List", list.clone()),
+            ("Nested", tree(&[("b", Value::Int(2)), ("a", Value::Int(1))])),
         ]);
-        assert_eq!(from_tag(&to_tag(&tree)), Some(tree));
+        let read = tree(&[
+            ("Data", data),
+            ("Id", id),
+            ("List", list),
+            ("Name", name),
+            ("Nested", tree(&[("a", Value::Int(1)), ("b", Value::Int(2))])),
+            ("Speed", speed),
+        ]);
+        assert_eq!(from_tag(&to_tag(&written)), Some(read));
     }
 
     #[test]

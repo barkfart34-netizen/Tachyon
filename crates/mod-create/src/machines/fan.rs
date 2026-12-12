@@ -11,18 +11,30 @@
 //!   recipe whose id ends in `_manual_only` (`CAN_BE_AUTOMATED`). Items that are fire resistant are
 //!   the baked item tag `create:fan_fire_resistant` (the `minecraft:damage_resistant` of the game's
 //!   items; `FIRE_RESISTANT` in Create 1.21.1), which `recipe_for` does not cover.
-//! - Items on depots and belts under the current are not processed (only item entities are).
+//! - Items on depots and belts under the current are not processed (only item entities are), so
+//!   they have no processing particles either.
 //! - Players are pushed by a message to their client (`push_player`), which a dedicated server's
 //!   movement check may not like; their fall distance and the anti-fly timer are not reset.
 //! - Mobs are not blinded or slowed by soul fire (the `Host` adds effects to players only), and a
 //!   horse isn't turned into a skeleton horse.
 //! - A processing recipe's crafting remainder (a bucket) is not returned.
-//! - No particles, no wind sound, no Encased Fan advancements, no chute interplay, and a placed
+//! - Particles (`fan_particles` in the rules has the numbers): Horizon has no particle that follows
+//!   a current, so the server plays each flow particle's whole flight when it is born and sends
+//!   one vanilla dust particle (with its drift as the velocity) for each stretch of one type of
+//!   air, in `0xEEEEEE` over plain air and the type's colours over lava, fire, soul fire and water,
+//!   and the type's extra particles (flame, lava drops, smoke, bubbles) at Create's chances. The
+//!   dust does not change colour mid-flight and fades on vanilla's schedule, not Create's 40
+//!   ticks; it is opaque where Create's wisps are translucent (drawn smaller instead); flights
+//!   over plain air are sent half as often. Items in a processing segment throw their sparks.
+//!   Sent only when a player is within 48 blocks (or the server can't list players). Not seen in
+//!   game yet.
+//! - No wind sound, no Encased Fan advancements, no chute interplay, and a placed
 //!   fan doesn't line up with a shaft beside it (`getPreferredFacing`).
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
+use create_kinetics::rules::fan_particles::{self as particles, Particle};
 use create_kinetics::rules::fan::{
     self, Aabb, Cell, Flame, Heat, Kind, Known, Passage, Progress, Segment,
 };
@@ -31,7 +43,7 @@ use crate::compat::{
     AttachmentCodec, AttachmentError, AttachmentType, BlockEntityEvent, BlockEntitySubmitEvent,
     BlockEntityTickEvent, BlockEntityTicksEvent, BlockEntityUpdateTagEvent, BlockStateId, Compound,
     EntityRef, Flow, Hooks, Holder, Host, ItemStack, LevelHost, NativeEffect, NativeServerPlayer,
-    NetFromServerEvent, RandomSource, StandaloneModelsEvent, StateForPlacementEvent, Tag,
+    NetFromServerEvent, ParticleOptions, ParticleType, RandomSource, StandaloneModelsEvent, StateForPlacementEvent, Tag,
     UseItemOnEvent,
 };
 
@@ -304,6 +316,7 @@ fn tick_current(host: &mut dyn Host, pos: Pos, facing: Dir, speed: f32) {
             current.caught = find_entities(host, dimension, min, max);
         }
         affect_entities(host, dimension, pos, facing, speed, &mut current);
+        spawn_flow(host, dimension, pos, facing, &current);
     } else {
         current.caught.clear();
     }
@@ -528,12 +541,85 @@ fn affect_entities(
             continue;
         };
         if body.kind == "minecraft:item" {
+            item_sparks(host, dimension, kind, body.position);
             process_item(host, dimension, kind, &body, velocity);
         } else {
             affect_entity(host, dimension, kind, &body);
         }
     }
     c.caught = keep;
+}
+
+// --- particles (`AirCurrent.tick`, `AirFlowParticle`, `spawnProcessingParticles`) --------------
+
+/// Players the particles are worth sending for must be this near (blocks); a client far away
+/// would not draw them (Create makes them on the client, in range only). Where the server can't
+/// list its players (a single-player world) they are always sent.
+const PARTICLE_RANGE: f64 = 48.0;
+
+fn players_near(host: &mut dyn Host, dimension: &str, at: [f64; 3]) -> bool {
+    let players = host.server_players();
+    players.is_empty()
+        || players.iter().any(|p| {
+            p.dimension == dimension
+                && (0..3).map(|i| (p.position[i] - at[i]).powi(2)).sum::<f64>() <= PARTICLE_RANGE * PARTICLE_RANGE
+        })
+}
+
+/// Sends one vanilla particle with its own motion (`send_particles`'s count of 0 takes the spread as the velocity).
+fn send_particle(host: &mut dyn Host, particle: Particle, at: [f64; 3], velocity: [f64; 3]) {
+    let simple = |ty| (ParticleOptions::simple(ty), None);
+    let (options, state) = match particle {
+        Particle::Dust(colour, scale) => (ParticleOptions::dust(particles::rgb(colour), scale), None),
+        Particle::Flame => simple(ParticleType::Flame),
+        Particle::LavaBlock => (ParticleOptions::simple(ParticleType::Block), host.default_state("minecraft:lava")),
+        Particle::Bubble => simple(ParticleType::Bubble),
+        Particle::BubblePop => simple(ParticleType::BubblePop),
+        Particle::Smoke => simple(ParticleType::Smoke),
+        Particle::LargeSmoke => simple(ParticleType::LargeSmoke),
+        Particle::SoulFireFlame => simple(ParticleType::SoulFireFlame),
+        Particle::Poof => simple(ParticleType::Poof),
+        Particle::Spit => simple(ParticleType::Spit),
+    };
+    host.send_particles(&options, state, at, velocity, 1.0, 0);
+}
+
+/// `AirCurrent.tick`'s client half: maybe one flow particle this tick, sent as its whole flight.
+fn spawn_flow(host: &mut dyn Host, dimension: &str, pos: Pos, facing: Dir, c: &Current) {
+    let Some(bounds) = c.bounds else { return };
+    let flow = particles::Current {
+        fan: pos,
+        facing,
+        pushing: c.pushing,
+        reach: c.reach,
+        segments: &c.segments,
+        bounds,
+    };
+    let runs = {
+        let Some(random) = host.level_random(dimension) else { return };
+        particles::spawn(&flow, &mut || random.next_float())
+    };
+    if runs.is_empty() || !players_near(host, dimension, util::centre(pos)) {
+        return;
+    }
+    for run in runs {
+        send_particle(host, run.dust(), run.start, run.velocity);
+        for extra in run.extras {
+            send_particle(host, extra.particle, extra.at, extra.velocity);
+        }
+    }
+}
+
+/// `spawnProcessingParticles` for an item entity in a processing segment (every tick, whether or
+/// not the engine can process the stack, as Create's client does).
+fn item_sparks(host: &mut dyn Host, dimension: &str, kind: Kind, at: [f64; 3]) {
+    let sparks = {
+        let Some(random) = host.level_random(dimension) else { return };
+        particles::processing_particles(kind, at, &mut || random.next_float())
+    };
+    for spark in sparks {
+        send_particle(host, spark.particle, spark.at, spark.velocity);
+    }
 }
 
 // --- processing items (`FanProcessing`) ------------------------------------------------------------

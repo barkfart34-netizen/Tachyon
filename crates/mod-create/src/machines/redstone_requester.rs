@@ -10,11 +10,11 @@
 //!   order.
 //! - A rising signal sends the order once (`onRedstonePowerChanged`); unless partial requests are allowed it sends nothing when the
 //!   network holds less than any one stack. The comparator reads 15 after a request that was sent.
-//! - Right-click it (an empty hand) to open it, then `/requester set <item> <count>`, `remove <item>`, `clear`, `address <text>` and
+//! - Right-click it (an empty hand) to open its screen (`requester_screen.rs`), and the commands: `/requester set <item> <count>`, `remove <item>`, `clear`, `address <text>` and
 //!   `partial <true|false>` (`RedstoneRequesterScreen`: nine ghost slots, the address box, the partial switch).
 //!
 //! Known differences from Create:
-//! - The configuration screen and the particles are not ported; the sounds are.
+//! - The particles are not ported; the sounds are. The screen is `requester_screen.rs`.
 //! - The order and address are written from a player's memory, not carried in the item (see `logistics.rs`).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,7 +27,7 @@ use create_kinetics::rules::redstone_requester::{AutoRequestData, Message, Reque
 use create_kinetics::rules::stock_commands::{self as commands, Requester as Command};
 use crate::compat::{
     AnalogOutputEvent, BlockEntityEvent, BlockEntityTickEvent, BlockEntityTicksEvent, BlockStateId, Compound, DestroyBlockEvent, Flow,
-    HasAnalogOutputEvent, Hooks, Host, ItemStack, LevelHost, NativeCommand, NetFromClientEvent, PerformCommandEvent, PlaceBlockEvent,
+    HasAnalogOutputEvent, Hooks, Host, ItemStack, LevelHost, NativeCommand, PerformCommandEvent, PlaceBlockEvent,
     RegisterCommandsEvent, RightClickBlockEvent, StateForPlacementEvent, Tag, Text, UseItemOnEvent,
 };
 
@@ -100,6 +100,35 @@ fn store(host: &mut dyn Host, pos: Pos, state: &Requester<ItemStack>) {
             util::put(&mut entity.nbt, key, value);
         }
     });
+}
+
+/// The requester's state at `pos`, for the screen.
+pub(super) fn state_at(host: &dyn Host, pos: Pos) -> Option<Requester<ItemStack>> {
+    if host.block(pos) != ID {
+        return None;
+    }
+    host.mod_block_entity(pos).map(|entity| read(&entity.nbt))
+}
+
+/// `RedstoneRequesterConfigurationPacket.applySettings` through `change`: written to the block entity and synced. False when there
+/// is no requester at `pos` or `uuid` may not use its network.
+pub(super) fn change_state(host: &mut dyn Host, uuid: u128, pos: Pos, change: impl FnOnce(&mut Requester<ItemStack>)) -> bool {
+    if host.block(pos) != ID {
+        return false;
+    }
+    let Some(entity) = host.mod_block_entity(pos) else {
+        return false;
+    };
+    if let Some(freq) = network::freq_of(&entity.nbt)
+        && !network::may_interact(host, freq, uuid)
+    {
+        return false;
+    }
+    let mut state = read(&entity.nbt);
+    change(&mut state);
+    store(host, pos, &state);
+    host.block_entity_sync(pos);
+    true
 }
 
 fn is_requester_state(level: &dyn LevelHost, state: BlockStateId) -> bool {
@@ -356,42 +385,10 @@ impl Hooks for Requesters {
         run(host, event.player.uuid, rest);
         Flow::Cancel
     }
-
-    fn net_from_client(&self, host: &mut dyn Host, event: &mut NetFromClientEvent<'_>) {
-        use super::logistics_screens::{decode_requester_save, RR_SAVE_CHANNEL};
-        if event.channel != RR_SAVE_CHANNEL {
-            return;
-        }
-        let Ok(text) = std::str::from_utf8(event.data) else { return };
-        let Some(save) = decode_requester_save(text) else { return };
-        let Some(player) = host.server_players().into_iter().find(|p| p.uuid == event.player) else { return };
-        let d2: f64 = (0..3).map(|i| (player.position[i] - (f64::from(save.pos[i]) + 0.5)).powi(2)).sum();
-        if d2 > 100.0 || host.block(save.pos) != ID {
-            return;
-        }
-        let Some(entity) = host.mod_block_entity(save.pos) else { return };
-        if let Some(freq) = network::freq_of(&entity.nbt)
-            && !network::may_interact(host, freq, player.uuid)
-        {
-            return;
-        }
-        let mut state = read(&entity.nbt);
-        state.allow_partial_requests = save.allow_partial;
-        state.encoded_target_address = save.address;
-        state.encoded_request.stacks = save
-            .entries
-            .into_iter()
-            .take(9)
-            .map(|(id, count)| (ItemStack { item: id.into(), count: 1, damage: 0, extra: None }, count.clamp(1, 256)))
-            .collect();
-        store(host, save.pos, &state);
-        host.block_entity_sync(save.pos);
-    }
 }
 
 impl Requesters {
     fn open(&self, host: &mut dyn Host, uuid: u128, pos: Pos) {
-        use super::logistics_screens::{encode_requester_open, RequesterOpenPayload, StockItemWire, RR_OPEN_CHANNEL};
         let Some(entity) = host.mod_block_entity(pos) else {
             return;
         };
@@ -401,27 +398,11 @@ impl Requesters {
             return;
         }
         lock(&OPEN).insert(uuid, pos);
-        let state = read(&entity.nbt);
-        let entries = state
-            .encoded_request
-            .stacks
-            .iter()
-            .map(|(k, c)| StockItemWire {
-                item_id: k.item.to_string(),
-                name: display_name(&k.item),
-                count: *c,
-            })
-            .collect();
-        let held_item = host
-            .held_stack(uuid)
-            .map(|s| (s.item.to_string(), display_name(&s.item)));
-        let payload = RequesterOpenPayload {
-            pos,
-            allow_partial: state.allow_partial_requests,
-            address: state.encoded_target_address.clone(),
-            entries,
-            held_item,
-        };
-        let _ = host.net_send_to_player(uuid, RR_OPEN_CHANNEL, encode_requester_open(&payload).as_bytes());
+        // `RedstoneRequesterBlockEntity.use`: the screen; the commands below stay for a client without it.
+        if super::requester_screen::open(host, uuid, pos, &read(&entity.nbt)) {
+            return;
+        }
+        tell(host, uuid, describe(&read(&entity.nbt)));
+        tell(host, uuid, "/requester set <item> <count>, remove <item>, clear, address <text>, partial <true|false>");
     }
 }

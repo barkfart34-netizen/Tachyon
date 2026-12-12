@@ -123,8 +123,17 @@ fn declared_tanks(block: &str) -> Option<ModFluidTanks> {
 }
 
 impl Adapter<'_> {
+    /// The new host, or `None` when there is none (registration time, and the hooks that run without one: a
+    /// client's placement prediction creating a block entity). World reads answer "nothing" then, never panic.
+    fn host_opt(&self) -> Option<&dyn mod_api::Host> {
+        match self {
+            Adapter::None => None,
+            _ => Some(self.new_host()),
+        }
+    }
+
     fn state_text_at(&self, pos: [i32; 3]) -> Option<String> {
-        let host = self.new_host();
+        let host = self.host_opt()?;
         let level = host.level(host.dimension())?;
         let state = level.block_state(host, pos)?;
         host.block_state_string(state)
@@ -158,7 +167,7 @@ impl Host for Adapter<'_> {
     }
 
     fn level(&self, dimension: &str) -> Option<LevelRef> {
-        self.new_host().level(dimension)
+        self.host_opt()?.level(dimension)
     }
 
     fn block(&self, pos: [i32; 3]) -> String {
@@ -174,14 +183,14 @@ impl Host for Adapter<'_> {
         if let Some(found) = cache.get(&(state.0, key.to_owned())) {
             return *found;
         }
-        let text = state.state().and_then(|s| self.new_host().block_state_string(s));
+        let text = state.state().and_then(|s| self.host_opt()?.block_state_string(s));
         let value = text.and_then(|text| property_of(&text, key)).map(|v| &*Box::leak(v.into_boxed_str()));
         cache.insert((state.0, key.to_owned()), value);
         value
     }
 
     fn default_state(&self, block: &str) -> Option<BlockStateId> {
-        self.new_host().block_state_id(block).map(Into::into)
+        self.host_opt()?.block_state_id(block).map(Into::into)
     }
 
     fn set_block_property(&mut self, pos: [i32; 3], key: &str, value: &str) -> bool {
@@ -200,7 +209,7 @@ impl Host for Adapter<'_> {
     // --- block entities ------------------------------------------------------------------------------------
 
     fn mod_block_entity(&self, pos: [i32; 3]) -> Option<ModBlockEntity> {
-        let host = self.new_host();
+        let host = self.host_opt()?;
         let level = host.level(host.dimension())?;
         let entity = host.block_entity(level, pos)?;
         let id = entity.kind(host).map(|kind| kind.id(host)).unwrap_or_default();
@@ -266,7 +275,7 @@ impl Host for Adapter<'_> {
     }
 
     fn draw_block(&self, draw: &mut BlockEntityDraw, block: &str, properties: &[(&str, &str)]) -> bool {
-        let Some(key) = self.new_host().block_state_id(block).map(|state| state.block()) else { return false };
+        let Some(key) = self.host_opt().and_then(|host| host.block_state_id(block)).map(|state| state.block()) else { return false };
         draw.ctx().block(key, properties)
     }
 
@@ -304,7 +313,7 @@ impl Host for Adapter<'_> {
         owner_yaw: Option<f32>,
         seed: i32,
     ) -> bool {
-        let Some(new) = events::stack_new(self.new_host(), stack) else { return false };
+        let Some(new) = self.host_opt().and_then(|host| events::stack_new(host, stack)) else { return false };
         draw.ctx().item(&new, display.into(), owner_yaw, seed)
     }
 
@@ -614,9 +623,19 @@ impl Host for Adapter<'_> {
         speed: f64,
         count: i32,
     ) -> bool {
-        let (Some(level), Some(options)) = (self.level_here(), host_services::particle_new(options)) else { return false };
-        let Some(host) = self.server_mut() else { return false };
-        level.send_particles(host, &options, state.and_then(BlockStateId::state), at, spread, speed, count)
+        use super::fx_stats::{bump, SEND_FALSE, SEND_NO_LEVEL, SEND_NO_SERVER, SEND_TRUE};
+        let Some(options) = host_services::particle_new(options) else { return false };
+        let Some(level) = self.level_here() else {
+            bump(&SEND_NO_LEVEL);
+            return false;
+        };
+        let Some(host) = self.server_mut() else {
+            bump(&SEND_NO_SERVER);
+            return false;
+        };
+        let sent = level.send_particles(host, &options, state.and_then(BlockStateId::state), at, spread, speed, count);
+        bump(if sent { &SEND_TRUE } else { &SEND_FALSE });
+        sent
     }
     fn send_particles_to(
         &mut self,
@@ -1260,7 +1279,7 @@ impl Host for Adapter<'_> {
     }
 
     fn held_stack(&self, uuid: u128) -> Option<ItemStack> {
-        let host = self.new_host();
+        let host = self.host_opt()?;
         let player = host.player(uuid)?;
         let slot = player.selected_slot(host)?;
         let stack = player.inventory_slots(host)?.into_iter().find(|(index, _)| *index as usize == slot)?.1;
@@ -1280,7 +1299,7 @@ impl Host for Adapter<'_> {
     }
 
     fn neighbor_signal(&mut self, dimension: &str, pos: [i32; 3]) -> i32 {
-        let host = self.new_host();
+        let Some(host) = self.host_opt() else { return 0 };
         host.level(dimension).and_then(|level| level.best_neighbor_signal(host, pos)).unwrap_or(0)
     }
 
@@ -1300,6 +1319,9 @@ impl Host for Adapter<'_> {
     }
     fn sprite(&self, batch: &mut HudBatch, name: &str, src: [f32; 4], dst: [f32; 4]) -> bool {
         self.hud_sprite(batch, name, src, dst)
+    }
+    fn sprite_tinted(&self, batch: &mut HudBatch, name: &str, src: [f32; 4], dst: [f32; 4], tint: u32) -> bool {
+        self.hud_sprite_tinted(batch, name, src, dst, Some(tint))
     }
     fn item(&self, batch: &mut HudBatch, item: &str, at: [f32; 2], size: f32) -> bool {
         self.hud_item(batch, item, at, size)

@@ -445,6 +445,19 @@ pub fn tick(
     stalled
 }
 
+/// `ItemHelper.extract(fuelItems, FUEL_ITEMS, 1, false)` on the structure of `controller`: one item whose id is in
+/// `items` taken from its storage, written back into `entity` and the cached structure. Whether one was found
+/// (a furnace cart's fuel, `OrientedContraptionEntity.powerFurnaceCartWithFuelFromStorage`).
+pub fn take_one(host: &mut dyn Host, controller: Pos, entity: &mut ModBlockEntity, items: &[&str]) -> bool {
+    let dimension = host.dimension();
+    let Some(live) = engine::live(dimension, controller, &entity.nbt) else { return false };
+    let mut store = Store::new(live);
+    let test = |stack: &ItemStack| items.contains(&&*stack.item);
+    let taken = store.extract(&*host, &test, 1, true).is_some();
+    store.commit(controller, dimension, entity);
+    taken
+}
+
 /// `Contraption.stop` (`stopMoving` of every actor) for the structure of the controller at
 /// `controller`, called first thing in a controller's `set_down`: cracks are cleared, a Deployer's
 /// hand goes back into its block's data. Only the cached structure the set-down places from is

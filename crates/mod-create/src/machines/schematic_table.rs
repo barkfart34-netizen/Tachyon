@@ -187,3 +187,58 @@ impl Hooks for Tables {
         util::wrench(host, event.pos, |_| {})
     }
 }
+
+// ---- the screen (`schematic_screen.rs`) ------------------------------------------------------------------
+
+/// What the table tells its screen: the files, and the state of its two slots.
+pub(super) fn screen_view(host: &dyn Host, pos: [i32; 3]) -> Option<create_kinetics::rules::schematic_screen::TableView> {
+    let entity = host.mod_block_entity(pos)?;
+    let mut slots = entity.items.clone();
+    slots.resize(SLOTS, None);
+    let accepts = slots[INPUT].as_ref().is_some_and(|s| matches!(&*s.item, EMPTY | QUILL | SCHEMATIC));
+    Some(create_kinetics::rules::schematic_screen::TableView {
+        files: files::list(host),
+        can_write: accepts && slots[OUTPUT].is_none(),
+        finished: slots[OUTPUT].is_some(),
+    })
+}
+
+/// The screen's upload button (`ClientSchematicLoader.startNewUpload`), done at once: the file onto the input, the written
+/// Schematic into the output. The message is what the player is told.
+pub(super) fn screen_upload(host: &mut dyn Host, uuid: u128, pos: [i32; 3], name: &str) -> String {
+    if host.block(pos) != TABLE {
+        return "That Schematic Table is gone".to_owned();
+    }
+    let Some(player) = host.acting_player().filter(|p| p.uuid == uuid) else { return String::new() };
+    let near = (0..3).map(|i| (player.position[i] - f64::from(pos[i])).powi(2)).sum::<f64>() < 12.0 * 12.0;
+    if !near {
+        return "That Schematic Table is too far away".to_owned();
+    }
+    let Some(entity) = host.mod_block_entity(pos) else { return String::new() };
+    let mut slots = entity.items.clone();
+    slots.resize(SLOTS, None);
+    if !slots[INPUT].as_ref().is_some_and(|s| matches!(&*s.item, EMPTY | QUILL | SCHEMATIC)) {
+        return "Put an Empty Schematic in the first slot of the table".to_owned();
+    }
+    if slots[OUTPUT].is_some() {
+        return "Take the Schematic out of the second slot first".to_owned();
+    }
+    let names = files::list(&*host);
+    let file = match pick(&names, name) {
+        Ok(file) => file,
+        Err(error) => return error,
+    };
+    match items::new_schematic(&*host, &file, &player.name) {
+        Ok(stack) => {
+            host.change_mod_block_entity(pos, &mut |e| {
+                e.items.resize(SLOTS, None);
+                e.items[INPUT] = None;
+                e.items[OUTPUT] = Some(stack.clone());
+            });
+            host.block_entity_sync(pos);
+            host.play_sound("minecraft:entity.item.pickup", util::centre(pos), 4, 0.5, 1.0);
+            format!("Upload Finished! {file}")
+        }
+        Err(error) => format!("Schematic failed to Load: {error}"),
+    }
+}

@@ -43,7 +43,7 @@ pub fn hooks() -> Box<dyn Hooks> {
 /// are in or the one below that is a belt carrying it (`BeltBlock.entityInside`,
 /// `updateEntityAfterFallOn`). None where nothing carries it.
 fn push_at(host: &dyn Host, feet: [f64; 3], on_ground: bool) -> Option<[f64; 3]> {
-    for cell in belt_carry::cells_under(feet) {
+    for cell in belt_carry::cells_touched(feet) {
         let Some(surface) = belt::surface(host, cell) else {
             continue;
         };

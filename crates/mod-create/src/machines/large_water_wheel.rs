@@ -24,6 +24,7 @@
 
 use create_kinetics::rules::contraption_facts::REPLACEABLE;
 use create_kinetics::rules::large_water_wheel as rules;
+use create_kinetics::rules::wheel_material;
 use create_kinetics::{Axis, Dir, Kind, Node, looking};
 use crate::compat::{
     BlockEntityEvent, BlockEntityRenderBoundingBoxEvent, BlockEntitySubmitEvent, BlockEntityTickEvent,
@@ -37,6 +38,8 @@ use crate::{kinetic, util};
 pub const WHEEL: &str = "create:large_water_wheel";
 pub const STRUCTURE: &str = "create:water_wheel_structure";
 const FLOW_SCORE: &str = "FlowScore";
+/// `WaterWheelBlockEntity.material`: the plank block the wheel is made of (a scene sets it; the wheel is spruce without it).
+const MATERIAL: &str = "Material";
 const BLOCK_MODEL: &str = "create:block/large_water_wheel/block";
 const EXTENSION_MODEL: &str = "create:block/large_water_wheel/block_extension";
 const CENTRE: [f32; 3] = [0.5; 3];
@@ -153,6 +156,10 @@ fn update_extension(host: &mut dyn Host, pos: Pos, axis: Axis) {
 impl Hooks for Wheel {
     fn standalone_models(&self, event: &mut StandaloneModelsEvent<'_>) {
         event.models.extend([BLOCK_MODEL, EXTENSION_MODEL].map(str::to_owned));
+        // One of each for every wood (`rules::wheel_material`).
+        for base in [BLOCK_MODEL, EXTENSION_MODEL] {
+            event.models.extend(wheel_material::models(base).into_iter().skip(1));
+        }
     }
 
     fn block_entity(
@@ -235,6 +242,9 @@ impl Hooks for Wheel {
         (event.entity.id == WHEEL).then(|| {
             let mut tag = kinetic::update_tag(event.entity);
             tag.insert(FLOW_SCORE.into(), Tag::Int(util::int(&event.entity.nbt, FLOW_SCORE)));
+            if let Some(material) = util::get(&event.entity.nbt, MATERIAL) {
+                tag.insert(MATERIAL.into(), material.clone());
+            }
             tag
         })
     }
@@ -274,7 +284,12 @@ impl Hooks for Wheel {
             Axis::Z => draw.rotate_about(Axis::X.unit(), 90.0, CENTRE),
             Axis::Y => {}
         }
-        host.draw_model(draw, if extension { EXTENSION_MODEL } else { BLOCK_MODEL }, 0xFF_FFFF);
+        let material = match util::get(&event.entity.nbt, MATERIAL) {
+            Some(Tag::String(id)) => Some(id.to_string_lossy()),
+            _ => None,
+        };
+        let base = if extension { EXTENSION_MODEL } else { BLOCK_MODEL };
+        host.draw_model(draw, &wheel_material::model(base, material.as_deref()), 0xFF_FFFF);
         draw.pop();
         draw.still();
         draw.keep();

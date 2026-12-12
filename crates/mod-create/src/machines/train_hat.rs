@@ -15,7 +15,9 @@
 //!   (pufferfish and tropical fish have a model per variant) get no hat. Piglins take Horizon's own head pose, the rest turn the
 //!   head's part with the entity's head angles. A baby's own model carries its size, so only the entity's `scale` is applied.
 //! - **The Blaze Burner's hat** (`BlazeBurnerRenderer.renderShared`) is drawn by `burner::draw_head` on a carriage's conducting burner
-//!   (`train_draw.rs` reads the `Hats` list `trains.rs` writes into the anchor, from `carriage_contraption::hat_burners`).
+//!   (`train_draw.rs` reads the `Hats` list `trains.rs` writes into the anchor, from `carriage_contraption::hat_burners`). The head turns
+//!   along the carriage's motion while it moves (`BlazeBurnerMovementBehaviour.getTargetAngle`, `rules::burner_head`) and to the camera
+//!   otherwise; goggles on the burner are drawn too.
 //! - The head slot isn't read (`getHatFor` returns nothing for a mob that wears a helmet), nor is `TrainHat` in a mob's persistent data.
 //!
 //! Type-checked and unit-tested (the geometry) only: not played.
@@ -105,6 +107,14 @@ pub(crate) fn client_setup(host: &mut dyn mod_api::ClientHost) {
     }
 }
 
+/// Whether the entity drawn wears the hat: a carriage's conductor (the server's list) or a Ponder scene's conductor birb
+/// (`conductorBirb`), which has no id the list could name and is marked by its scale instead
+/// (`rules::ponder_entities::CONDUCTOR_SCALE`).
+fn wears(entity: &mod_api::EntityRenderState) -> bool {
+    lock(&WEARERS).contains(&entity.id)
+        || entity.living.is_some_and(|living| create_kinetics::rules::ponder_entities::is_conductor_scale(living.scale))
+}
+
 /// The layer of a type whose head is in the table: `CreateHatArmorLayer` with `TrainHatInfo`.
 struct ModelLayer {
     entity_type: String,
@@ -117,7 +127,7 @@ impl mod_api::EntityRenderLayer for ModelLayer {
         parts: Option<&mod_api::PosedParts>,
         draw: &mut dyn mod_api::BlockEntityDrawContext,
     ) -> Result<(), String> {
-        if !lock(&WEARERS).contains(&entity.id) {
+        if !wears(entity) {
             return Ok(());
         }
         let Some(model) = crate::compat::adapter::model(rules::MODEL) else { return Ok(()) };
@@ -167,7 +177,7 @@ impl mod_api::EntityRenderLayer for HatLayer {
         parts: Option<&mod_api::PosedParts>,
         draw: &mut dyn mod_api::BlockEntityDrawContext,
     ) -> Result<(), String> {
-        if !lock(&WEARERS).contains(&entity.id) {
+        if !wears(entity) {
             return Ok(());
         }
         let Some(model) = crate::compat::adapter::model(rules::MODEL) else { return Ok(()) };

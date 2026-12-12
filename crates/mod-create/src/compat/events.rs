@@ -110,6 +110,20 @@ fn cached_slots(pos: [i32; 3]) -> Vec<Option<ItemStack>> {
 
 // --- block parts ---------------------------------------------------------------------------------------
 
+/// The ids of the mod's own items by their keys, noted at registration: a placement hook gets only a `LevelHost`,
+/// which can't name an `ItemKey`, and a key stays valid until the game exits.
+static ITEM_IDS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<mod_api::ItemKey, &'static str>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Remembers that `key` is the item `id` (from `Hooks::register`).
+pub fn note_item(key: mod_api::ItemKey, id: &'static str) {
+    ITEM_IDS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, id);
+}
+
+fn item_id(key: mod_api::ItemKey) -> Option<&'static str> {
+    ITEM_IDS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key).copied()
+}
+
 pub fn state_for_placement(
     id: &str,
     level: &dyn mod_api::LevelHost,
@@ -125,8 +139,9 @@ pub fn state_for_placement(
         yaw: c.yaw,
         pitch: c.pitch,
         sneaking: c.sneaking,
-        // The Part belongs to one block, and the item that places it is the block's own.
-        item: id.to_owned(),
+        // The item in the hand: not always the block's own (the Empty Blaze Burner places `create:blaze_burner`, and
+        // its rule tells the two apart). A hand Create didn't register, or none, falls back to the block's own id.
+        item: c.item.and_then(item_id).unwrap_or(id).to_owned(),
         replace_clicked: c.replace_clicked,
     };
     let mut old = StateForPlacementEvent {

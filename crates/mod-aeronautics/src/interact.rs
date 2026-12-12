@@ -18,6 +18,9 @@ pub(crate) struct VesselHit {
 pub(crate) const VALUE_STEERING_LIMIT: u8 = 1;
 pub(crate) const VALUE_WHEEL_STIFFNESS: u8 = 2;
 pub(crate) const VALUE_THROTTLE_TRIM: u8 = 3;
+pub(crate) const VALUE_ALTITUDE_MIN: u8 = 4;
+pub(crate) const VALUE_ALTITUDE_MAX: u8 = 5;
+pub(crate) const VALUE_VELOCITY_MAX: u8 = 6;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum VesselInteraction {
@@ -175,6 +178,24 @@ pub(crate) fn classify_hit(
             kind: VALUE_THROTTLE_TRIM,
         });
     }
+    if hit.block_id == "simulated:altitude_sensor" {
+        return Some(VesselInteraction::OpenValueBox {
+            vessel_id: hit.vessel_id,
+            block_index: hit.block_index,
+            kind: if sneaking {
+                VALUE_ALTITUDE_MIN
+            } else {
+                VALUE_ALTITUDE_MAX
+            },
+        });
+    }
+    if hit.block_id == "simulated:velocity_sensor" {
+        return Some(VesselInteraction::OpenValueBox {
+            vessel_id: hit.vessel_id,
+            block_index: hit.block_index,
+            kind: VALUE_VELOCITY_MAX,
+        });
+    }
     if is_seat(&hit.block_id) {
         return Some(VesselInteraction::TogglePilot {
             vessel_id: hit.vessel_id,
@@ -322,7 +343,7 @@ mod tests {
 
         let helm_hit = VesselHit {
             block_id: "simulated:steering_wheel".into(),
-            ..wheel_hit
+            ..wheel_hit.clone()
         };
         assert_eq!(
             classify_hit(&helm_hit, "create:wrench", false),
@@ -330,6 +351,40 @@ mod tests {
                 vessel_id: 5,
                 block_index: 1,
                 kind: VALUE_STEERING_LIMIT,
+            })
+        );
+
+        let alt_hit = VesselHit {
+            block_id: "simulated:altitude_sensor".into(),
+            ..wheel_hit.clone()
+        };
+        assert_eq!(
+            classify_hit(&alt_hit, "minecraft:air", false),
+            Some(VesselInteraction::OpenValueBox {
+                vessel_id: 5,
+                block_index: 1,
+                kind: VALUE_ALTITUDE_MAX,
+            })
+        );
+        assert_eq!(
+            classify_hit(&alt_hit, "minecraft:air", true),
+            Some(VesselInteraction::OpenValueBox {
+                vessel_id: 5,
+                block_index: 1,
+                kind: VALUE_ALTITUDE_MIN,
+            })
+        );
+
+        let vel_hit = VesselHit {
+            block_id: "simulated:velocity_sensor".into(),
+            ..wheel_hit
+        };
+        assert_eq!(
+            classify_hit(&vel_hit, "minecraft:air", false),
+            Some(VesselInteraction::OpenValueBox {
+                vessel_id: 5,
+                block_index: 1,
+                kind: VALUE_VELOCITY_MAX,
             })
         );
     }

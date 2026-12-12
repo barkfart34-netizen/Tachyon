@@ -9,7 +9,10 @@ use mod_api::{
     ScreenMouseButtonReleasedPreEvent, ScreenMouseScrolledPreEvent, ScreenRenderPostEvent,
 };
 
-use crate::interact::{VALUE_STEERING_LIMIT, VALUE_THROTTLE_TRIM, VALUE_WHEEL_STIFFNESS};
+use crate::interact::{
+    VALUE_ALTITUDE_MAX, VALUE_ALTITUDE_MIN, VALUE_STEERING_LIMIT, VALUE_THROTTLE_TRIM,
+    VALUE_VELOCITY_MAX, VALUE_WHEEL_STIFFNESS,
+};
 use crate::net::{ClientMsg, PAYLOAD_ID};
 
 const LEFT_MOUSE: i32 = 0;
@@ -157,6 +160,9 @@ fn format_value(kind: u8, value: i32) -> (&'static str, String) {
         VALUE_STEERING_LIMIT => ("Steering Wheel Limit", format!("{value}°")),
         VALUE_WHEEL_STIFFNESS => ("Wheel Suspension", format!("{value}%")),
         VALUE_THROTTLE_TRIM => ("Throttle Trim", format!("{value:+}%")),
+        VALUE_ALTITUDE_MIN => ("Altitude Min (Y)", format!("Y {value}")),
+        VALUE_ALTITUDE_MAX => ("Altitude Max (Y)", format!("Y {value}")),
+        VALUE_VELOCITY_MAX => ("Velocity Max", format!("{value} b/s")),
         _ => ("Setting", value.to_string()),
     }
 }
@@ -535,6 +541,10 @@ mod tests {
         assert_eq!(snap_value(47, 15, 180, 15), 45);
         assert_eq!(snap_value(200, 15, 180, 15), 180);
         assert_eq!(snap_value(-5, 15, 180, 15), 15);
+        assert_eq!(snap_value(-19, -64, 384, 8), -16);
+        assert_eq!(format_value(VALUE_ALTITUDE_MIN, -16), ("Altitude Min (Y)", "Y -16".to_owned()));
+        assert_eq!(format_value(VALUE_ALTITUDE_MAX, 320), ("Altitude Max (Y)", "Y 320".to_owned()));
+        assert_eq!(format_value(VALUE_VELOCITY_MAX, 24), ("Velocity Max", "24 b/s".to_owned()));
 
         let (panel, _) = cargo_panel_rect([640.0, 360.0]);
         let r_cargo = cargo_slot_rect(panel, false, 5).expect("cargo slot 5");

@@ -224,13 +224,18 @@ impl Core {
             return;
         };
         let speed = float(&entity.nbt, SPEED).unwrap_or(0.0);
-        draw::block(host, draw, kind, pos, speed, float(&entity.nbt, ponder::ANGLE));
+        let material = match entity.nbt.get(&"Material".into()) {
+            Some(Tag::String(id)) => Some(id.to_string_lossy()),
+            _ => None,
+        };
+        draw::block(host, draw, kind, pos, speed, float(&entity.nbt, ponder::ANGLE), material.as_deref());
     }
 }
 
 impl Hooks for Core {
     fn standalone_models(&self, event: &mut StandaloneModelsEvent<'_>) {
         event.models.extend(draw::MODELS.map(str::to_owned));
+        event.models.extend(create_kinetics::rules::wheel_material::models(draw::WHEEL));
         event.models.extend(press::MODELS.map(str::to_owned));
         event.models.extend(belt::models());
     }
@@ -632,13 +637,6 @@ pub(crate) fn create() -> &'static dyn Hooks {
     &**CREATE
 }
 
-/// Static registration record matching `tachyon/content/create/horizon-mod.toml`.
-pub const BUILT: mod_api::__private::native::BuiltMod = mod_api::__private::native::BuiltMod {
-    id: "create",
-    version: "0.1.3",
-    side: mod_api::Side::Both,
-};
-
 /// The new API's one `impl Hooks`, which has to be at the crate root. It attaches a Part to every Create block and
 /// forwards the global hooks through `compat::events` to the old dispatcher (MIGRATION.md has the table).
 #[derive(Default)]
@@ -663,6 +661,14 @@ const CREATE_RECIPE_TYPES: &[&str] = &[
     "create:splashing",
 ];
 
+/// The mod's id up to 0.1.5 (beta1, beta2). It became `create_rs`: the registry keeps `create` for an archived port.
+const OLD_ID: &str = "create";
+
+/// Whether a world names the old id as a mod that is no longer loaded.
+fn renamed_from_old_id(mismatches: &[mod_api::ModMismatch]) -> bool {
+    mismatches.iter().any(|m| m.mod_id == OLD_ID && m.current_version.is_none())
+}
+
 #[mod_api::horizon_mod]
 impl mod_api::Hooks for Mod {
     fn register(&self, r: &mut dyn mod_api::Registrar, _: &mod_api::RegistrationContext) {
@@ -685,14 +691,24 @@ impl mod_api::Hooks for Mod {
         for &id in parts_gen::ITEMS {
             let full: &'static str = Box::leak(format!("create:{id}").into_boxed_str());
             let key = r.item_key(full);
+            compat::events::note_item(key, full);
             r.item_part(key, parts::CreateItem { id: full });
         }
         for &id in parts_gen::BLOCK_ENTITIES {
             let full: &'static str = Box::leak(format!("create:{id}").into_boxed_str());
-            let kind = r.block_entity_type(id).blocks(&[id]).build();
+            // Qualified: a bare name would get the mod's id (`create_rs:`), not Create's namespace.
+            let kind = r.block_entity_type(full).blocks(&[full]).build();
             r.block_entity_part(&kind, parts::CreateEntity { id: full })
                 .expect("a native block entity type");
             compat::containers::register_entity(r, full, &kind);
+        }
+    }
+
+    /// Worlds saved with beta1 or beta2 list this mod under its old id, `create`: they are this mod's, and their
+    /// `create:` blocks are still registered, so the world opens without asking about a missing mod.
+    fn mod_mismatch(&self, _: mod_api::HostSide, event: &mut mod_api::ModMismatchEvent<'_>) {
+        if renamed_from_old_id(event.mismatches) {
+            event.resolved.push(OLD_ID.to_owned().into());
         }
     }
 
@@ -721,6 +737,8 @@ impl mod_api::Hooks for Mod {
         machines::cog_placement::client_tick(&*host);
         machines::train_overlay::client_tick(&mut *host);
         machines::soundscape::client_tick(&*host);
+        machines::train_sounds::client_tick(&*host);
+        machines::minecart_view::client_tick(&*host);
         compat::events::client_tick_post(host)
     }
 
@@ -734,7 +752,16 @@ impl mod_api::Hooks for Mod {
         if let mod_api::Flow::Cancel = machines::structure_click::right_click_block(&mut host, event) {
             return mod_api::Flow::Cancel;
         }
-        compat::events::right_click_block(host, event)
+        let flow = compat::events::right_click_block(host, event);
+        if let mod_api::Flow::Cancel = flow
+            && matches!(*event.cancellation_result, mod_api::InteractionResult::Pass)
+        {
+            // A cancel that answers PASS goes on to the held item's own use (Horizon: "its PASS goes on to Item.use"):
+            // a lava bucket clicked on a value box's filter slot placed its lava. Create's modules took the click, so
+            // it is consumed.
+            *event.cancellation_result = mod_api::InteractionResult::Consume;
+        }
+        flow
     }
 
     fn right_click_item(&self, mut host: mod_api::HostSide<'_>, event: &mut mod_api::RightClickItemEvent<'_>) -> mod_api::Flow {
@@ -772,6 +799,10 @@ impl mod_api::Hooks for Mod {
     fn submit_custom_geometry(&self, host: &dyn mod_api::ClientHost, event: &mut mod_api::SubmitCustomGeometryEvent<'_>) {
         machines::cog_placement::submit_custom_geometry(host, event);
         machines::train_overlay::submit_custom_geometry(host, event)
+    }
+
+    fn render_living_pre(&self, host: &dyn mod_api::ClientHost, event: &mut mod_api::RenderLivingPreEvent<'_>) -> mod_api::Flow {
+        machines::minecart_view::render_living_pre(host, event)
     }
 
     fn render_tooltip_pre(
@@ -846,6 +877,10 @@ impl mod_api::Hooks for Mod {
         compat::world::break_block(host, event)
     }
 
+    fn entity_place(&self, host: &mut dyn mod_api::ServerHost, event: &mut mod_api::EntityPlaceEvent) -> mod_api::Flow {
+        compat::world::entity_place(host, event)
+    }
+
     fn entity_interact(
         &self,
         host: mod_api::HostSide<'_>,
@@ -884,6 +919,11 @@ impl mod_api::Hooks for Mod {
         event: &mut mod_api::LivingKnockbackEvent<'_>,
     ) -> mod_api::Flow {
         compat::world::living_knockback(event)
+    }
+
+    /// A bell at `pos` is about to ring: a Create bell's ring is taken over (`machines/bell.rs`).
+    fn bell_ring(&self, level: &dyn mod_api::LevelHost, event: &mut mod_api::BellRingEvent) -> mod_api::Flow {
+        machines::bell::bell_ring(level, event)
     }
 
     fn hears_projectile_impacts(&self, host: &dyn mod_api::Host, event: &mut mod_api::HearsProjectileImpactsEvent) {
@@ -949,6 +989,38 @@ impl mod_api::Hooks for Mod {
         event: &mut mod_api::LivingEntityUseItemFinishEvent<'_>,
     ) {
         compat::items::living_entity_use_item_finish(host, event)
+    }
+}
+
+/// Static registration record matching `tachyon/content/create/horizon-mod.toml`.
+pub const BUILT: mod_api::__private::native::BuiltMod = mod_api::__private::native::BuiltMod {
+    id: "create",
+    version: "0.1.6",
+    side: mod_api::Side::Both,
+};
+
+#[cfg(test)]
+mod old_id {
+    use super::*;
+
+    fn mismatch(id: &str, current: Option<&str>) -> mod_api::ModMismatch {
+        mod_api::ModMismatch {
+            mod_id: id.into(),
+            saved_version: "0.1.5".into(),
+            current_version: current.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn a_world_saved_with_the_old_id_is_this_mods() {
+        assert!(renamed_from_old_id(&[mismatch("other", None), mismatch("create", None)]));
+    }
+
+    #[test]
+    fn other_mods_and_a_loaded_create_are_left_alone() {
+        assert!(!renamed_from_old_id(&[mismatch("other", None)]));
+        assert!(!renamed_from_old_id(&[mismatch("create", Some("1.0.0"))]));
+        assert!(!renamed_from_old_id(&[]));
     }
 }
 

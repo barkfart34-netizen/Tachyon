@@ -40,6 +40,17 @@ pub fn on_block_placed_by(host: &mut dyn ServerHost, event: &mut mod_api::OnBloc
     create().place_block(&mut Adapter::Server(host), &mut old);
 }
 
+/// `Hooks::entity_place`: a block any placer sets, before it is written. Create's own blocks are told through
+/// `on_block_placed_by` (above), so only the others go on, to the Wand of Symmetry (play-test 2026-12-08: placed
+/// planks were never mirrored).
+pub fn entity_place(host: &mut dyn ServerHost, event: &mut mod_api::EntityPlaceEvent) -> mod_api::Flow {
+    let Some(text) = host.block_state_string(event.state) else { return mod_api::Flow::Continue };
+    if !text.starts_with("create:") {
+        crate::machines::symmetry_wand::placed_other(&mut Adapter::Server(host), [event.pos.x, event.pos.y, event.pos.z], &text);
+    }
+    mod_api::Flow::Continue
+}
+
 /// `Hooks::entity_interact`: the old `interact_entity`.
 pub fn entity_interact(
     host: HostSide<'_>,

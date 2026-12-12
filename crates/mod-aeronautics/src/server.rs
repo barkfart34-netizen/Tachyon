@@ -650,6 +650,30 @@ fn value_box_bounds(kind: u8, cell: &aeronautics_physics::BlockCell) -> Option<(
             let cur = (cell.throttle_level * 100.0).round() as i32;
             Some((cur.clamp(-100, 100), -100, 100, 25))
         }
+        crate::interact::VALUE_ALTITUDE_MIN => {
+            let cur = if cell.altitude_min != 0.0 {
+                cell.altitude_min.round() as i32
+            } else {
+                64
+            };
+            Some((cur.clamp(-64, 384), -64, 384, 8))
+        }
+        crate::interact::VALUE_ALTITUDE_MAX => {
+            let cur = if cell.altitude_max != 0.0 {
+                cell.altitude_max.round() as i32
+            } else {
+                256
+            };
+            Some((cur.clamp(-64, 384), -64, 384, 8))
+        }
+        crate::interact::VALUE_VELOCITY_MAX => {
+            let cur = if cell.velocity_max > 0.0 {
+                cell.velocity_max.round() as i32
+            } else {
+                30
+            };
+            Some((cur.clamp(2, 64), 2, 64, 2))
+        }
         _ => None,
     }
 }
@@ -708,6 +732,29 @@ fn apply_block_setting(
                     let pct = value.clamp(-100, 100);
                     cell.throttle_level = pct as f32 / 100.0;
                     feedback = Some(format!("Trim throttle kapal #{vessel_id}: {pct:+}%."));
+                }
+                crate::interact::VALUE_ALTITUDE_MIN => {
+                    let min_y = value.clamp(-64, 384);
+                    cell.altitude_min = min_y as f32;
+                    if cell.altitude_max != 0.0 && cell.altitude_max < (min_y + 8) as f32 {
+                        cell.altitude_max = ((min_y + 8).min(384)) as f32;
+                    }
+                    feedback = Some(format!("Batas bawah sensor ketinggian kapal #{vessel_id}: Y={min_y}."));
+                }
+                crate::interact::VALUE_ALTITUDE_MAX => {
+                    let floor = if cell.altitude_min != 0.0 {
+                        cell.altitude_min.round() as i32
+                    } else {
+                        64
+                    };
+                    let max_y = value.clamp((floor + 8).min(384), 384);
+                    cell.altitude_max = max_y as f32;
+                    feedback = Some(format!("Batas atas sensor ketinggian kapal #{vessel_id}: Y={max_y}."));
+                }
+                crate::interact::VALUE_VELOCITY_MAX => {
+                    let vmax = value.clamp(2, 64);
+                    cell.velocity_max = vmax as f32;
+                    feedback = Some(format!("Skala maks sensor kecepatan kapal #{vessel_id}: {vmax} blok/d."));
                 }
                 _ => return,
             }

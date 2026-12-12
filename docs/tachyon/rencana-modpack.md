@@ -1,6 +1,6 @@
 # Rencana modpack Tachyon: fantasi + era mesin
 
-Status: **Tahap 0–2 selesai; port Create (`mod-create`) lanjut ke GUI kustom Wave 2 & ValueBox asli; port Create Aeronautics di ~24% (prototype 6-DOF + render model asli, masuk Tahap 1 fisika/OBB/Honey Glue)** — lihat progres detail di bagian 10, [create-port.md](create-port.md), dan [aeronautics-port.md](aeronautics-port.md). Diperbarui 28 November 2026.
+Status: **Tahap 0–2 selesai; port Create (`mod-create`) aktif; port Create Aeronautics (`mod-aeronautics`) menyelesaikan Tahap 1–3; rencana port modpack penuh `All of Create: Aeronautics` (231 mod) ditambahkan di [all-of-create-aeronautics-plan.md](all-of-create-aeronautics-plan.md) ([CSV](all-of-create-aeronautics-mods.csv))** — lihat detail teknis di [create-port.md](create-port.md) dan [aeronautics-port.md](aeronautics-port.md). Diperbarui 12 Desember 2026.
 
 Nama modpack: **Tachyon: Aether & Gears**.
 
@@ -296,6 +296,16 @@ berisiko, jadi dikerjakan setelah contraption terbukti jalan.
    nama pada layar lebar. Desain navy–cyan milik Tachyon, tanpa menyalin kode atau aset Forge/NeoForge,
    dan disesuaikan untuk HP landscape.
    Pengujian tampilan dan logika menunggu CI.
+
+### Keputusan 12 Desember 2026 — Port Modpack Penuh: All of Create: Aeronautics
+
+1. **Target port seluruh modpack `E:\.Sklauncher\instances\all-of-create-aeronautics` (231 JAR, Minecraft 1.21.1 NeoForge):** peta eksekusi terperinci dicatat pada [all-of-create-aeronautics-plan.md](all-of-create-aeronautics-plan.md) dan inventaris lengkap 231 mod pada [all-of-create-aeronautics-mods.csv](all-of-create-aeronautics-mods.csv).
+2. **Pembagian 7 gelombang (W0–W6):**
+   - **W0 (67 mod):** performa/JVM/library/menu/shader loader digantikan langsung oleh engine Rust Horizon/Tachyon (termasuk built-in `horizon-discord` & `horizon-friends`).
+   - **W1 (23 mod + 6 datapack + 11 Paxi global datapack + 32 resourcepack + 39 file FTB Quests):** carry-over otomatis data/worldgen/resep lewat `horizon-port-pack` + import **33 chapter quest & 3 reward tables** ke `horizon-quests`.
+   - **W2 (7 mod):** selesaikan sisa `Create 6.0.10`, bump `Create Aeronautics` `1.3.2` → `1.3.3` + **Tahap 4**, stabilkan trait API sublevel 6-DOF clean-room di `aeronautics-physics` (pengganti `Sable 2.0.6`), serta tambah shared API `Curios` & `GeckoLib 4`.
+   - **W3–W6 (134 mod):** port bertahap ekosistem Aeronautics/sublevel (`W3`, 19 mod), addon Create dekor/makanan tinggi-data (`W4b`, 17 mod), addon Create mekanik/listrik/minyak/logistik/kereta (`W4a`, 48 mod), konten non-Create (`W5`, 13 mod: `Quark`, `Supplementaries`, `Farmer's Delight`, `Backpacked`, `Immersive Aircraft`, dll.), serta UI/HUD/Map/Claims/QoL (`W6`, 37 mod).
+3. **Kepatuhan lisensi (local-by-default & clean-room):** semua JAR, aset ARR (`52` mod + `34 MB` `snassets` + `Aoc_Core`), dan mod non-commercial hanya diproses lokal di perangkat pemain; kode PolyForm Shield (`sable-neoforge-1.21.1-2.0.6.jar` & `sodium-neoforge-0.8.13+mc1.21.1.jar`) tidak disalin ke repositori.
 
 ### Tahap A: kontrol sentuh ala Bedrock di Android (M–L)
 

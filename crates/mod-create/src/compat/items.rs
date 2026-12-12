@@ -74,12 +74,15 @@ pub fn use_item(host: HostSide<'_>, event: &mut mod_api::UseItemEvent<'_>) -> Op
 pub fn use_on(host: HostSide<'_>, event: &mut mod_api::UseOnEvent<'_>) -> Option<mod_api::InteractionResult> {
     let HostSide::Server(host) = host else { return None };
     let sneaking = host.player(event.player).and_then(|player| player.is_secondary_use_active(&*host)).unwrap_or(false);
-    if !sneaking {
-        return None;
-    }
     let stack = stack_old(&*host, event.stack)?;
     let mut old = UseItemOnEvent { stack: &stack, pos: event.pos, face: event.face };
-    match create().use_item_on(&mut Adapter::Server(&mut *host), &mut old) {
+    let mut adapter = Adapter::Server(&mut *host);
+    // A block of Create's own already heard a non-sneaking click through its block part; a vanilla block (a sapling
+    // under the Tree Fertilizer) has no such part, so the item's use is the only way the old hook hears it.
+    if !create_kinetics::rules::click::item_use_reaches_old_hook(sneaking, &adapter.block(event.pos)) {
+        return None;
+    }
+    match create().use_item_on(&mut adapter, &mut old) {
         Flow::Continue => None,
         _ => Some(mod_api::InteractionResult::Success),
     }

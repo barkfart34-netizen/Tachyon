@@ -15,7 +15,7 @@ use std::io::Read;
 use std::path::Path;
 use zip::ZipArchive;
 
-pub const VERSION: &str = "4";
+pub const VERSION: &str = "5";
 const STAMP: &str = ".tachyon-aero-fix";
 
 const DYES: &[&str] = &[

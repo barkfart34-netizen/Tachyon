@@ -41,8 +41,6 @@ use crate::util;
 pub const COMPONENT: &str = "create:track_targeting_item_selection";
 /// `AllConfigs.server().trains.maxTrackPlacementLength`.
 const MAX_LENGTH: i32 = 32;
-/// `SoundSource.BLOCKS`.
-const BLOCKS: usize = 4;
 /// The glint that shows a selection.
 const GLINT: &str = "minecraft:enchantment_glint_override";
 
@@ -129,11 +127,11 @@ fn selection(uuid: u128, stack: &ItemStack) -> Option<Selection> {
 }
 
 fn click_sound(host: &mut dyn Host, pos: Pos, volume: f32, pitch: f32) {
-    host.play_sound("create:controller_click", util::centre(pos), BLOCKS, volume, pitch);
+    util::create_sound_at(host, "controller_click", pos, volume, pitch);
 }
 
 fn deny(host: &mut dyn Host, pos: Pos, volume: f32) {
-    host.play_sound("create:deny", util::centre(pos), BLOCKS, volume, 1.0);
+    util::create_sound_at(host, "deny", pos, volume, 1.0);
 }
 
 /// `useOn` on a track block: the first click.

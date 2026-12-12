@@ -34,6 +34,8 @@
     "create:empty_blaze_burner",
     "create:blaze_burner",
     "create:cardboard_sword",
+    "create:cart_assembler",
+    "create:controller_rail",
     "create:chain_conveyor",
     "create:encased_chain_drive",
     "create:adjustable_chain_gearshift",

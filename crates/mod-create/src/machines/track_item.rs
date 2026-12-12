@@ -12,8 +12,12 @@
 //!   until then it is remembered by player. The selection shows as the enchantment glint (`isFoil`).
 //! - No preview while holding a selection (`TrackPlacement.clientTick`: the outlined rails, the green and red
 //!   hints, the "Can Connect" line): the result is told only when the second click is made.
-//! - No sprint-maximised turns (`PlaceExtendedCurvePacket`), no girders on a curve (the off-hand girder) and no
-//!   pavement (`paveTracks`, the off-hand block): a curve is always the standard one, bare.
+//! - No sprint-maximised turns (`PlaceExtendedCurvePacket`) and no pavement of other blocks (`paveTracks` with a stone, a
+//!   slab or a wall in the off hand): a curve is always the standard one. A Metal Girder in the off hand is ported
+//!   (`TrackBlockItem.useOn`'s `hasGirder`, `TrackPaver` for a girder, `rules::trains::track_paver`): the curve is built with its
+//!   girders (the `Girder` flag), the girders it and the runs beside it need are taken from the inventory and then the off hand
+//!   (`not_enough_pavement` when there are too few; none in creative), and a girder is put on each side of every straight run.
+//!   The off hand's share is taken a tick later (a player's hook can't write the slot).
 //! - The max length is Create's default config, 32.
 
 use std::collections::HashMap;
@@ -26,9 +30,11 @@ use create_kinetics::rules::trains::track_shape::TrackShape;
 use create_kinetics::rules::trains::vec::Vec3;
 use create_kinetics::Pos;
 use crate::compat::TextExt;
+use create_kinetics::rules::trains::track_paver::{self as paver, Straight};
+use create_kinetics::Axis;
 use crate::compat::{
-    ComponentTypesEvent, Flow, Hooks, Host, InventoryTickEvent, ItemStack, NativeServerPlayer, Tag, Text, UseItemEvent,
-    UseItemOnEvent,
+    ComponentTypesEvent, EquipmentSlot, Flow, Hooks, Host, InventoryTickEvent, ItemStack, LevelTickPostEvent,
+    NativeInventoryKind, NativeServerPlayer, Tag, Text, UseItemEvent, UseItemOnEvent,
 };
 
 use super::track as world;
@@ -44,6 +50,12 @@ pub fn hooks() -> Box<dyn Hooks> {
 const MAX_LENGTH: i32 = 32;
 /// `SoundSource.BLOCKS`.
 const BLOCKS: usize = 4;
+/// `AllBlocks.METAL_GIRDER`.
+const GIRDER: &str = "create:metal_girder";
+/// The inventory number of the off hand.
+const OFF_HAND_SLOT: usize = 40;
+/// Girders owed from the off hand: who, how many, and the tries left.
+static OWED_GIRDERS: LazyLock<Mutex<Vec<(u128, usize, u8)>>> = LazyLock::new(Mutex::default);
 /// The glint that shows a selection (`TrackBlockItem.isFoil`).
 const GLINT: &str = "minecraft:enchantment_glint_override";
 
@@ -107,7 +119,7 @@ fn say(host: &mut dyn Host, uuid: u128, key: &str) {
 }
 
 fn deny(host: &mut dyn Host, player: &NativeServerPlayer) {
-    host.play_sound("create:deny", player.position, BLOCKS, 1.0, 1.0);
+    util::create_sound(host, "deny", player.position, 1.0, 1.0);
 }
 
 // --- clicks ---------------------------------------------------------------------------------------------------------
@@ -141,6 +153,17 @@ fn start(host: &mut dyn Host, player: &NativeServerPlayer, pos: Pos) -> Option<F
     Some(Flow::Cancel)
 }
 
+/// The items of one kind in the main inventory.
+fn count_item(host: &dyn Host, uuid: u128, item: &str) -> usize {
+    host.player_stacks(uuid)
+        .unwrap_or_default()
+        .iter()
+        .flatten()
+        .filter(|stack| &*stack.item == item)
+        .map(|stack| stack.count as usize)
+        .sum()
+}
+
 fn count_tracks(host: &dyn Host, uuid: u128) -> i32 {
     host.player_stacks(uuid)
         .unwrap_or_default()
@@ -172,6 +195,8 @@ fn connect(host: &mut dyn Host, player: &NativeServerPlayer, from: ConnectingFro
     let shape1 = world::shape_at(&*host, from.pos);
     let start1 = |axis: Vec3| rules::curve_start(from.pos, axis);
     let start2 = |axis: Vec3| rules::curve_start(pos2, axis);
+    // `AllBlocks.METAL_GIRDER.isIn(offhandItem)`.
+    let has_girder = host.player_equipment(player.uuid, EquipmentSlot::OffHand).is_some_and(|s| &*s.item == GIRDER);
     let input = PlacementInput {
         from,
         original_has_be: shape1.is_some(),
@@ -184,7 +209,7 @@ fn connect(host: &mut dyn Host, player: &NativeServerPlayer, from: ConnectingFro
         curve_start2: &start2,
         max_length: MAX_LENGTH,
         maximise_turn: false,
-        girder: false,
+        girder: has_girder,
         material: MATERIAL.to_owned(),
         client: false,
     };
@@ -215,16 +240,49 @@ fn connect(host: &mut dyn Host, player: &NativeServerPlayer, from: ConnectingFro
         let ask = WorldAsk { can_replace: &can_replace, track_at: &track_at, already_connected: connected(h) };
         rules::plan_tracks(&info, shape1, shape2, &ask)
     };
+    // `paveTracks` with a girder: the girders beside each straight run, and the curve's own cost.
+    let pavement = has_girder.then(|| {
+        let h: &dyn Host = &*host;
+        let curve_extra = i32::from(info.curve.is_some());
+        let below = |p: Pos| [p[0], p[1] - 1, p[2]];
+        let runs = [
+            Straight { start: below(info.pos1), direction: info.axis1, extent: info.end1_extent + curve_extra },
+            Straight { start: below(info.pos2), direction: info.axis2, extent: info.end2_extent + curve_extra },
+        ];
+        let free = |p: Pos| h.block(p) != GIRDER && world::can_replace(h, p);
+        paver::pave(&runs, info.curve.as_ref().map(|c| c.segment_count()), free)
+    });
     let creative = player.game_mode == util::CREATIVE;
+    let mut off_hand_girders = 0;
     if !creative {
         if count_tracks(&*host, player.uuid) < plan.required_tracks {
             say(host, player.uuid, "track.not_enough_tracks");
             deny(host, player);
             return Flow::Cancel;
         }
+        if let Some(pavement) = &pavement {
+            let in_inventory = count_item(&*host, player.uuid, GIRDER);
+            let in_off_hand = host
+                .player_equipment(player.uuid, EquipmentSlot::OffHand)
+                .filter(|s| &*s.item == GIRDER)
+                .map_or(0, |s| s.count as usize);
+            let Some(share) = paver::off_hand_share(pavement.required, in_inventory, in_off_hand) else {
+                say(host, player.uuid, "track.not_enough_pavement");
+                deny(host, player);
+                return Flow::Cancel;
+            };
+            off_hand_girders = share;
+            let from_inventory = pavement.required - share;
+            if from_inventory > 0 {
+                host.take_items(GIRDER, from_inventory as u32);
+            }
+        }
         if plan.required_tracks > 0 {
             host.take_items(TRACK, plan.required_tracks as u32);
         }
+    }
+    if off_hand_girders > 0 {
+        lock(&OWED_GIRDERS).push((player.uuid, off_hand_girders, 3));
     }
 
     // `placeTracks`: the blocks, then the curve in both ends' block entities.
@@ -247,6 +305,21 @@ fn connect(host: &mut dyn Host, player: &NativeServerPlayer, from: ConnectingFro
         world::apply_tilt(host, info.target_pos1);
         world::apply_tilt(host, info.target_pos2);
     }
+    // The girders beside the straight runs (`TrackPaver.paveStraight`); the curve's are drawn from its `Girder` flag.
+    if let Some(pavement) = &pavement
+        && let Some(girder) = host.default_state(GIRDER)
+    {
+        for spot in &pavement.spots {
+            if !world::can_replace(&*host, spot.pos) {
+                continue;
+            }
+            host.set_block(&dimension, spot.pos, girder, util::UPDATE_ALL);
+            if let Some(axis) = spot.beam {
+                host.set_block_property(spot.pos, "axis", if axis == Axis::X { "x" } else { "z" });
+                host.set_block_property(spot.pos, if axis == Axis::X { "x" } else { "z" }, "true");
+            }
+        }
+    }
     for block in &plan.blocks {
         world::queue_added(&dimension, block.pos);
     }
@@ -256,6 +329,25 @@ fn connect(host: &mut dyn Host, player: &NativeServerPlayer, from: ConnectingFro
 }
 
 impl Hooks for TrackItem {
+    /// The girders the off hand owes a placement, written where the slot can be edited.
+    fn level_tick_post(&self, host: &mut dyn Host, _: &mut LevelTickPostEvent<'_>) {
+        if lock(&OWED_GIRDERS).is_empty() {
+            return;
+        }
+        let owed: Vec<(u128, usize, u8)> = std::mem::take(&mut *lock(&OWED_GIRDERS));
+        for (uuid, count, tries) in owed {
+            let Some(stack) = host.player_equipment(uuid, EquipmentSlot::OffHand).filter(|s| &*s.item == GIRDER) else {
+                continue;
+            };
+            let left = (stack.count as usize).saturating_sub(count);
+            let new = (left > 0).then(|| stack.clone().with_count(left as u32));
+            let done = host.set_inventory_slot_typed(uuid, NativeInventoryKind::Player, OFF_HAND_SLOT, Some(&stack), new).is_ok();
+            if !done && tries > 0 {
+                lock(&OWED_GIRDERS).push((uuid, count, tries - 1));
+            }
+        }
+    }
+
     fn component_types(&self, event: &mut ComponentTypesEvent<'_>) {
         if !event.types.iter().any(|t| t == COMPONENT) {
             event.types.push(COMPONENT.to_owned());

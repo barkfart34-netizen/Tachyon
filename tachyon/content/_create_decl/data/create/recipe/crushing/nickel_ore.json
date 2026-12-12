@@ -1,6 +1,15 @@
 {
   "type": "create:crushing",
   "processing_time": 400,
+  "neoforge:conditions": [
+    {
+      "type": "neoforge:not",
+      "value": {
+        "type": "neoforge:tag_empty",
+        "tag": "c:ores/nickel"
+      }
+    }
+  ],
   "ingredients": [
     {
       "tag": "c:ores/nickel"

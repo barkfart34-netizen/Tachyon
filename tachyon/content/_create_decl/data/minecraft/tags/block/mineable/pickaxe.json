@@ -26,6 +26,8 @@
     "create:metal_bracket",
     "create:blaze_burner",
     "create:lit_blaze_burner",
+    "create:cart_assembler",
+    "create:controller_rail",
     "create:chain_conveyor",
     "create:encased_chain_drive",
     "create:adjustable_chain_gearshift",

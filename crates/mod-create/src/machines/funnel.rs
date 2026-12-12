@@ -382,13 +382,13 @@ fn extract(host: &mut dyn Host, pos: Pos, entity: &mut ModBlockEntity, v: &View,
     flap(host, pos, entity, false, now);
     let (offset, motion) = rules::output_of(v.facing);
     let c = util::centre(pos);
-    util::spawn_item(
-        host,
-        [c[0] + offset[0], c[1] + offset[1], c[2] + offset[2]],
-        &stack,
-        motion,
-        chute::PICKUP_DELAY,
-    );
+    let at = [c[0] + offset[0], c[1] + offset[1], c[2] + offset[2]];
+    if util::spawn_item(host, at, &stack, motion, chute::PICKUP_DELAY).is_none() {
+        // Nothing may be lost when the drop fails: it goes back where it came from, and what
+        // that won't take lies at the funnel.
+        inv::put_back(host, source, v.facing, stack);
+        return;
+    }
     start_cooldown(entity);
     host.block_entity_sync(pos);
 }
@@ -424,7 +424,7 @@ fn push_to_belt(host: &mut dyn Host, pos: Pos, entity: &mut ModBlockEntity, v: &
         && rest.count > 0
     {
         // The belt filled up between asking and giving: what is left goes back.
-        host.insert_item(source, util::direction(v.facing), rest);
+        inv::put_back(host, source, v.facing, rest);
     }
     start_cooldown(entity);
     host.block_entity_sync(pos);

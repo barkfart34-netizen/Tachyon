@@ -23,8 +23,12 @@ pub(crate) const CRACK: &str = "CreatePonderCrack";
 /// The four angles of a Mechanical Arm a scene instructed (`rules::ponder_arm`).
 pub(crate) const ARM_ANGLES: &str = "CreatePonderArmAngles";
 pub(crate) const BASIN_ABOVE: &str = "CreatePonderBasinAbove";
+/// What a Train Station's renderer reads in a scene: the shape of its track, whether it assembles and its flag's chase.
+pub(crate) const STATION: &str = "CreatePonderStation";
 pub(super) const DRAW_STATE: &str = "CreatePonderDrawState";
 const ITEM: &str = "CreatePonderItem";
+const CART: &str = "CreatePonderCart";
+const CART_POS: [&str; 3] = ["X", "Y", "Z"];
 const MODELS: &str = "CreatePonderModels";
 const GEOMETRY: &str = "CreatePonderGeometry";
 const POSE: &str = "CreatePonderPose";
@@ -76,6 +80,19 @@ pub(super) fn store_item(entity: &mut ModBlockEntity, id: &str, offset: [f32; 3]
     for (key, value) in ITEM_POS.into_iter().zip(offset) {
         crate::set_float(&mut entity.nbt, key, value);
     }
+}
+
+/// A minecart a scene made (`createCart`): where it stands in the block the entity is on, its yaw and its kind
+/// (`minecart`, `chest`, `furnace`). A vanilla minecart is not a living entity, so the scene's entity layer cannot draw it:
+/// the block entity draws its shape out of boxes.
+pub(super) fn store_cart(entity: &mut ModBlockEntity, offset: [f32; 3], yaw: f32, kind: &str) {
+    let mut cart = crate::Compound::new();
+    for (key, value) in CART_POS.into_iter().zip(offset) {
+        crate::set_float(&mut cart, key, value);
+    }
+    crate::set_float(&mut cart, "Yaw", yaw);
+    cart.insert("Kind".into(), Tag::String(kind.into()));
+    entity.nbt.insert(CART.into(), Tag::Compound(cart));
 }
 
 pub(super) fn store_geometry(
@@ -322,6 +339,9 @@ pub fn submit(host: &dyn Host, event: &mut BlockEntitySubmitEvent<'_>) {
             event.entity,
         );
     }
+    if let Some(Tag::Compound(cart)) = nbt.get(&CART.into()) {
+        draw_cart(host, &mut *event.draw, cart);
+    }
     if let Some(Tag::String(item)) = nbt.get(&ITEM.into()) {
         let draw = &mut *event.draw;
         draw.push();
@@ -354,4 +374,23 @@ pub fn submit(host: &dyn Host, event: &mut BlockEntitySubmitEvent<'_>) {
     if posed {
         event.draw.pop();
     }
+}
+
+/// A scene's minecart (`store_cart`): `rules::ponder_entities::cart_boxes` turned to its yaw, at its place in the block.
+fn draw_cart(host: &dyn Host, draw: &mut crate::compat::BlockEntityDraw, cart: &crate::Compound) {
+    let [x, y, z] = CART_POS.map(|key| crate::float(cart, key).unwrap_or_default());
+    let yaw = crate::float(cart, "Yaw").unwrap_or_default();
+    let kind = match cart.get(&"Kind".into()) {
+        Some(Tag::String(kind)) => kind.to_string_lossy(),
+        _ => String::new(),
+    };
+    draw.push();
+    // The boxes are laid out around (1, 0, 1) of a two-block frame, which a cube can't leave below 0.
+    draw.translate([x - 1.0, y, z - 1.0]);
+    draw.rotate_about([0.0, 1.0, 0.0], yaw, [1.0, 0.0, 1.0]);
+    for part in create_kinetics::rules::ponder_entities::cart_boxes(&kind) {
+        let face = || Some(CubeFace::new(part.sprite));
+        host.draw_cube(draw, part.from, part.to, [face(), face(), face(), face(), face(), face()], part.tint);
+    }
+    draw.pop();
 }

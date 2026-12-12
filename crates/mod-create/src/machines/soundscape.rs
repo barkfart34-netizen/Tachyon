@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
 use create_kinetics::rules::soundscape::{self as rules, Action, Group, PitchGroup, Scapes};
+use create_kinetics::rules::ui_sounds::UiSound;
 use crate::compat::{Hooks};
 use crate::util;
 
@@ -42,6 +43,19 @@ struct State {
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
+
+/// What the client's screen hooks, which can't play a sound, asked for: played at the next client tick.
+static UI: Mutex<Vec<UiSound>> = Mutex::new(Vec::new());
+
+/// Asks for a sound for the interface (`SimpleSoundInstance.forUI`: at the listener, on the interface's mixer group). Played at
+/// the next client tick, so a hook that has only `&Host` can have one.
+pub(crate) fn ui_sound(sound: UiSound) {
+    let mut queue = UI.lock().unwrap_or_else(PoisonError::into_inner);
+    // A screen that asks every frame can't build up a backlog.
+    if queue.len() < 8 {
+        queue.push(sound);
+    }
+}
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let mut guard = STATE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -74,6 +88,10 @@ pub(crate) fn observe(event: &mod_api::BlockEntityClientTickEvent<'_>) {
 
 /// `SoundScapes.tick`, once a client tick: works out what every group plays and does it.
 pub(crate) fn client_tick(host: &dyn mod_api::ClientHost) {
+    let sounds = std::mem::take(&mut *UI.lock().unwrap_or_else(PoisonError::into_inner));
+    for sound in sounds {
+        host.play_local_sound(&mod_api::SoundPlay::ui(sound.event).with_volume(sound.volume).with_pitch(sound.pitch), 0);
+    }
     let camera = host
         .camera_entity()
         .and_then(|entity| entity.position(host));
